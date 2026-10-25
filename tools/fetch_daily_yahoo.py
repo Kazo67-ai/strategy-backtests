@@ -3,7 +3,7 @@ via yfinance for every ticker that was in the S&P 500 at any point since START
 (point-in-time lists from github.com/fja05680/sp500), plus ETFs and indices.
 Writes data-out/daily/<TICKER>.csv.gz (split- and dividend-adjusted OHLC plus the
 raw close), data-out/sp500_membership.csv and data-out/daily_manifest.csv."""
-import io, os, sys, time, urllib.request
+import os, sys, time
 import pandas as pd
 import yfinance as yf
 
@@ -11,24 +11,23 @@ START = os.environ.get("START", "2015-01-01")
 OUT = "data-out/daily"
 os.makedirs(OUT, exist_ok=True)
 
-MEMBERS_URL = ("https://raw.githubusercontent.com/fja05680/sp500/master/"
-               "S%26P%20500%20Historical%20Components%20%26%20Changes(01-17-2026).csv")
+MEMBERS_DIR = os.environ.get("MEMBERS_DIR", "/tmp/sp500")  # git clone of github.com/fja05680/sp500
 ETFS = ["SPY", "QQQ", "IWM", "DIA", "EFA", "EEM", "TLT", "IEF", "SHY", "GLD", "DBC", "GSG", "VNQ",
         "LQD", "HYG", "XLK", "XLF", "XLE", "XLV", "XLI", "XLY", "XLP", "XLU", "XLB", "TQQQ", "BIL"]
 INDICES = ["^VIX", "^IRX", "^GSPC"]
 
 
 def membership():
-    # the file name carries a date; fall back to listing the repo if it changed
-    try:
-        raw = urllib.request.urlopen(MEMBERS_URL, timeout=60).read().decode()
-    except Exception:
-        import json
-        api = json.load(urllib.request.urlopen("https://api.github.com/repos/fja05680/sp500/contents/", timeout=60))
-        name = sorted(x["name"] for x in api if x["name"].startswith("S&P 500 Historical Components"))[-1]
-        raw = urllib.request.urlopen("https://raw.githubusercontent.com/fja05680/sp500/master/" +
-                                     urllib.request.quote(name), timeout=60).read().decode()
-    df = pd.read_csv(io.StringIO(raw))
+    import glob
+    files = sorted(glob.glob(os.path.join(MEMBERS_DIR, "S&P 500 Historical Components*.csv")))
+    if not files:
+        raise SystemExit("membership file not found in " + MEMBERS_DIR)
+    # newest file by the date in its name, e.g. (01-17-2026)
+    def key(f):
+        import re
+        m = re.search(r"\((\d\d)-(\d\d)-(\d{4})\)", f)
+        return (m.group(3), m.group(1), m.group(2)) if m else ("0", "0", "0")
+    df = pd.read_csv(sorted(files, key=key)[-1])
     df.columns = ["date", "tickers"]
     df["date"] = pd.to_datetime(df["date"])
     df.to_csv("data-out/sp500_membership.csv", index=False)

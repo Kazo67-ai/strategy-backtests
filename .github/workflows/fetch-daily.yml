@@ -17,6 +17,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install yfinance pandas
+      - run: git clone --depth 1 https://github.com/fja05680/sp500 /tmp/sp500
       - run: python tools/fetch_daily_yahoo.py
         env:
           START: ${{ inputs.start }}
