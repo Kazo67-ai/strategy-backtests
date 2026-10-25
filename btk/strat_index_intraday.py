@@ -27,8 +27,9 @@ def _vwap(dm):
 
 def noise_area(dm, lookback=14, check_every=30, first_check=30, target_vol=0.02, max_lev=4.0,
                vol_lookback=14, comm_per_share=0.0035, slip_per_share=0.001, use_vwap=True,
-               allow_short=True, gap_adjust=True):
-    """dm: 1-min matrices (D, 390). Decisions at the CLOSE of minute
+               allow_short=True, gap_adjust=True, vm=1.0, entry_vwap=True):
+    """Spec: docs/strategy_specs.md section 2 (paper + authors' Python code).
+    dm: 1-min matrices (D, 390). Decisions at the CLOSE of minute
     first_check-1, first_check-1+check_every, ... (10:00, 10:30, ... 15:30)
     and filled at that close (the paper's convention; costs charged).
     Returns DataFrame indexed by date with columns ret_gross, ret_net, lev, trades."""
@@ -43,8 +44,8 @@ def noise_area(dm, lookback=14, check_every=30, first_check=30, target_vol=0.02,
         lb_base = np.fmin(open_, prev_close)
     else:
         ub_base = lb_base = open_
-    UB = ub_base[:, None] * (1 + sigma)
-    LB = lb_base[:, None] * (1 - sigma)
+    UB = ub_base[:, None] * (1 + vm * sigma)
+    LB = lb_base[:, None] * (1 - vm * sigma)
     vw = _vwap(dm)
     daily_close = C[:, -1]
     dret = pd.Series(daily_close).pct_change()
@@ -75,9 +76,10 @@ def noise_area(dm, lookback=14, check_every=30, first_check=30, target_vol=0.02,
                     costs += (comm_per_share + slip_per_share) / px
                     pos = 0
             if pos == 0:
-                if px > UB[d, m]:
+                # authors' code: long needs close > UB and > VWAP; short close < LB and < VWAP
+                if px > UB[d, m] and (not entry_vwap or px > vw[d, m]):
                     pos, entry = 1, px
-                elif allow_short and px < LB[d, m]:
+                elif allow_short and px < LB[d, m] and (not entry_vwap or px < vw[d, m]):
                     pos, entry = -1, px
                 if pos != 0:
                     costs += (comm_per_share + slip_per_share) / px
