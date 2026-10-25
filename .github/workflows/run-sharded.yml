@@ -1,0 +1,84 @@
+name: run-sharded-backtest
+# Runs a backtest script on N parallel GitHub runners. The script must accept
+#   [DATA_DIR] --shard i --nshards N --out DIR
+# Each shard's output is collected into one branch: results-<tag>.
+on:
+  workflow_dispatch:
+    inputs:
+      script:
+        description: "script path, e.g. runs/run_intraday_universe.py"
+        required: true
+      data_arg:
+        description: "positional data dir passed to the script (e.g. data-intraday), or empty"
+        default: "data-intraday"
+      data:
+        description: "data branches to unpack: daily and/or intraday"
+        default: "daily intraday"
+      nshards:
+        description: "number of parallel runners (max 20 on the free plan)"
+        default: "10"
+      extra_args:
+        default: ""
+      tag:
+        description: "results branch suffix"
+        default: "run"
+permissions:
+  contents: write
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      shards: ${{ steps.m.outputs.shards }}
+    steps:
+      - id: m
+        run: echo "shards=$(python3 -c 'import json,sys;print(json.dumps(list(range(int(sys.argv[1])))))' ${{ inputs.nshards }})" >> "$GITHUB_OUTPUT"
+  shard:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJson(needs.plan.outputs.shards) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pandas numpy
+      - name: Unpack data branches
+        run: |
+          if [[ "${{ inputs.data }}" == *daily* ]]; then
+            git fetch --depth 1 origin data && mkdir -p data && git archive FETCH_HEAD | tar -x -C data
+          fi
+          if [[ "${{ inputs.data }}" == *intraday* ]]; then
+            git fetch --depth 1 origin data-intraday && mkdir -p data-intraday && git archive FETCH_HEAD | tar -x -C data-intraday
+          fi
+          du -sh data data-intraday 2>/dev/null || true
+      - name: Run shard ${{ matrix.shard }}
+        run: python ${{ inputs.script }} ${{ inputs.data_arg }} --shard ${{ matrix.shard }} --nshards ${{ inputs.nshards }} --out out/shard${{ matrix.shard }} ${{ inputs.extra_args }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shard-${{ matrix.shard }}
+          path: out/
+          retention-days: 3
+  collect:
+    needs: shard
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: /tmp/shards
+      - name: Commit shard outputs to results-${{ inputs.tag }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan "results-${{ inputs.tag }}"
+          git rm -rf . >/dev/null
+          cp -r /tmp/shards/. .
+          echo "script=${{ inputs.script }} nshards=${{ inputs.nshards }} args=${{ inputs.extra_args }} run=${{ github.run_id }}" > RUN.txt
+          git add -A
+          git commit -m "Shard outputs: ${{ inputs.script }} (${{ inputs.nshards }} shards)"
+          git push -f origin "results-${{ inputs.tag }}"

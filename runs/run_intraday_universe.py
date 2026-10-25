@@ -90,30 +90,52 @@ def one(sym):
 TM_SET = set()
 
 
-def main():
+def compute(syms, out_dir, tag=""):
+    """Per-symbol simulations -> csv.gz files in out_dir (one per result type)."""
     global TM_SET
-    syms = sorted(os.path.basename(p)[:-7] for p in glob.glob(os.path.join(DATA, "intraday5m", "*.csv.gz")))
-    # Time Machine calibration on the 400 most traded names (cost of the Monte Carlo)
+    all_syms = sorted(os.path.basename(p)[:-7] for p in glob.glob(os.path.join(DATA, "intraday5m", "*.csv.gz")))
     dv = {}
-    for s in syms:
-        d = load_daily(s)
+    for s_ in all_syms:  # global top-400 by dollar volume, identical in every shard
+        d = load_daily(s_)
         if d is not None and len(d) > 20:
-            dv[s] = float((d["close"] * d["volume"]).tail(20).mean())
+            dv[s_] = float((d["close"] * d["volume"]).tail(20).mean())
     TM_SET = set(sorted(dv, key=dv.get, reverse=True)[:400])
-    print("symbols:", len(syms), flush=True)
-    with Pool(2) as pool:
-        res = [r for r in pool.imap_unordered(one, syms, chunksize=20) if r]
-    errs = [r for r in res if "error" in r]
-    print("errors:", len(errs))
-    cat = lambda k: pd.concat([r[k] for r in res if k in r and len(r[k])], ignore_index=True) if any(k in r and len(r[k]) for r in res) else pd.DataFrame()
-    repo = cat("repo")
-    sipw, sipb, sipl = cat("sip_worst"), cat("sip_best"), cat("sip_long_only")
-    sip25, sip50 = cat("sip_stop0.25"), cat("sip_stop0.5")
-    tm = cat("tm")
-    os.makedirs(os.path.join(OUT, "cache"), exist_ok=True)
-    for name, df in (("repo", repo), ("sip_worst", sipw), ("sip_best", sipb), ("sip_long", sipl), ("tm", tm),
-                     ("sip_stop025", sip25), ("sip_stop05", sip50)):
-        df.to_pickle(os.path.join(OUT, "cache", f"yahoo60_{name}.pkl"))
+    print("symbols in this run:", len(syms), flush=True)
+    with Pool(max(1, os.cpu_count() or 1)) as pool:
+        res = [r for r in pool.imap_unordered(one, syms, chunksize=10) if r]
+    print("errors:", sum(1 for r in res if "error" in r), flush=True)
+    os.makedirs(out_dir, exist_ok=True)
+    for k in NAMES:
+        parts = [r[k] for r in res if k in r and len(r[k])]
+        df = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()
+        df.to_csv(os.path.join(out_dir, f"{k}{tag}.csv.gz"), index=False)
+
+
+NAMES = ["repo", "sip_worst", "sip_best", "sip_long_only", "sip_stop0.25", "sip_stop0.5", "tm"]
+
+
+def load_parts(dirs):
+    out = {}
+    for k in NAMES:
+        files = []
+        for d in dirs:
+            files += glob.glob(os.path.join(d, "**", f"{k}*.csv.gz"), recursive=True)
+        parts = []
+        for f in files:
+            try:
+                parts.append(pd.read_csv(f))
+            except pd.errors.EmptyDataError:
+                pass
+        df = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()
+        if "date" in df:
+            df["date"] = pd.to_datetime(df["date"]).dt.date
+        out[k] = df
+    return out
+
+
+def report(r):
+    repo, sipw, sipb, sipl = r["repo"], r["sip_worst"], r["sip_best"], r["sip_long_only"]
+    sip25, sip50, tm = r["sip_stop0.25"], r["sip_stop0.5"], r["tm"]
     days = sorted(set(repo["date"]) | set(sipw["date"]))
     print("sessions:", len(days), days[0], "->", days[-1])
 
@@ -121,24 +143,22 @@ def main():
         t = t.sort_values(["date", "rvol"], ascending=[True, False])
         return t.groupby("date").head(n)
 
-    rows = []
-    rows.append({"test": "repo ORB, every liquid trigger", **bt.r_stats(repo)})
-    rows.append({"test": "repo ORB, gross (no costs)", **bt.r_stats(repo, col="R_gross")})
+    rows = [{"test": "repo ORB, every liquid trigger", **bt.r_stats(repo)},
+            {"test": "repo ORB, gross (no costs)", **bt.r_stats(repo, col="R_gross")}]
     for n in (5, 20, 50):
         for lab, t in (("worst-case fills", sipw), ("best-case fills", sipb), ("long only, worst", sipl),
                        ("stop 0.25 ATR, worst", sip25), ("stop 0.5 ATR, worst", sip50)):
-            rows.append({"test": f"Stocks-in-Play top {n} ({lab})", **bt.r_stats(topn(t, n))})
-    rows.append({"test": "SIP all RVOL>=1 (worst)", **bt.r_stats(sipw)})
+            if len(t):
+                rows.append({"test": f"Stocks-in-Play top {n} ({lab})", **bt.r_stats(topn(t, n))})
     tab = pd.DataFrame(rows)
     pd.set_option("display.width", 200)
     print(tab.round(3).to_string(index=False))
+    os.makedirs(OUT, exist_ok=True)
     tab.to_csv(os.path.join(OUT, "intraday_yahoo60_R.csv"), index=False)
-
-    # portfolio view for SIP top 20 (1 % risk per trade, 4x cap)
-    for lab, t in (("worst", sipw), ("best", sipb)):
-        d = bt.portfolio_daily(topn(t, 20), risk_pct=0.01, max_lev=4.0, n_slots=20)
-        print(f"SIP top20 portfolio ({lab}):", {k: round(v, 3) for k, v in bt.perf(d, days).items()})
-
+    for lab, t in (("worst", sipw), ("best", sipb), ("stop0.5", sip50)):
+        if len(t):
+            d = bt.portfolio_daily(topn(t, 20), risk_pct=0.01, max_lev=4.0, n_slots=20)
+            print(f"SIP top20 portfolio ({lab}):", {k: round(float(v), 3) for k, v in bt.perf(d, days).items()})
     if len(tm):
         from btk.tm_calibration import calibration_table
         ct = calibration_table(tm, bins=5)
@@ -146,6 +166,29 @@ def main():
         print(ct.round(3).to_string())
         ct.to_csv(os.path.join(OUT, "intraday_yahoo60_tm_calibration.csv"))
         print("corr(forecast avg R, realised R):", round(tm["tm_avg_R"].corr(tm["R_gross"]), 3), "n =", len(tm))
+
+
+def main():
+    import argparse
+    global DATA
+    ap = argparse.ArgumentParser()
+    ap.add_argument("data", nargs="?", default=DATA)
+    ap.add_argument("--shard", type=int)
+    ap.add_argument("--nshards", type=int, default=1)
+    ap.add_argument("--out", default=os.path.join(OUT, "cache", "yahoo60"))
+    ap.add_argument("--combine", nargs="*", help="directories holding shard outputs: just report")
+    a = ap.parse_args()
+    DATA = a.data
+    if a.combine:
+        report(load_parts(a.combine))
+        return
+    syms = sorted(os.path.basename(p)[:-7] for p in glob.glob(os.path.join(DATA, "intraday5m", "*.csv.gz")))
+    if a.shard is not None:
+        syms = syms[a.shard::a.nshards]
+        compute(syms, a.out, tag=f"_shard{a.shard}")
+        return
+    compute(syms, a.out)
+    report(load_parts([a.out]))
 
 
 if __name__ == "__main__":
