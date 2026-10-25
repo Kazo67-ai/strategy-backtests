@@ -3,3 +3,9 @@ __pycache__/
 *.pyc
 .ipynb_checkpoints/
 results/cache/
+data-intraday/
+research/**/cache/
+research/**/*.pkl
+research/**/*.npz
+research/**/*.parquet
+research/**/*.feather
