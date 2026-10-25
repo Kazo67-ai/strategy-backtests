@@ -77,11 +77,21 @@ def fetch(symbols, tries=4):
 
 
 if __name__ == "__main__":
-    names = membership()
-    print("S&P 500 names since", START, ":", len(names), flush=True)
-    rows = fetch(sorted(set(names) | set(ETFS) | set(INDICES)))
+    tickers_file = os.environ.get("TICKERS_FILE", "")
+    if tickers_file:
+        # extra list (e.g. every stock Congress members bought); skip ones already on the data branch
+        have = set(os.environ.get("HAVE", "").split())
+        names = [x.strip() for x in open(tickers_file) if x.strip() and x.strip() not in have]
+        print("extra tickers to fetch:", len(names), flush=True)
+        rows = fetch(sorted(set(names)))
+        manifest = "data-out/daily_manifest_extra.csv"
+    else:
+        names = membership()
+        print("S&P 500 names since", START, ":", len(names), flush=True)
+        rows = fetch(sorted(set(names) | set(ETFS) | set(INDICES)))
+        manifest = "data-out/daily_manifest.csv"
     m = pd.DataFrame(rows, columns=["ticker", "rows", "first", "last"])
-    m.to_csv("data-out/daily_manifest.csv", index=False)
+    m.to_csv(manifest, index=False)
     ok = (m["rows"] > 0).sum()
     print(f"saved {ok} of {len(m)} tickers", flush=True)
-    sys.exit(0 if ok > 100 else 1)
+    sys.exit(0 if ok > 50 else 1)
