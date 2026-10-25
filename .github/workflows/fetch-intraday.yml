@@ -1,0 +1,33 @@
+name: fetch-intraday-data
+on:
+  workflow_dispatch: {}
+permissions:
+  contents: write
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install yfinance pandas
+      - name: Universe from the day-trader-skill scanner (trader-scanner/scan.py universe)
+        run: |
+          git clone --depth 1 https://github.com/Jakeschincariol/day-trader-skill /tmp/dts
+          mkdir -p /tmp/uni && cd /tmp/uni && python3 /tmp/dts/trader-scanner/scan.py universe
+          wc -l /tmp/uni/trader/universe.txt
+      - run: python tools/fetch_intraday_yahoo.py /tmp/uni/trader/universe.txt
+      - name: Commit to the data-intraday branch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          mv data-out /tmp/data-out
+          cp /tmp/uni/trader/universe.txt /tmp/data-out/universe.txt
+          git checkout --orphan data-intraday
+          git rm -rf . >/dev/null
+          cp -r /tmp/data-out/. .
+          git add -A
+          git commit -m "Yahoo 5-min (60 days) + 1y daily for the scanner universe, $(date -u +%F)"
+          git push -f origin data-intraday
