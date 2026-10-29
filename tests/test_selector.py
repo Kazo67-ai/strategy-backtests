@@ -179,3 +179,46 @@ def test_share_at_scores_the_real_quotes_on_the_book():
     c = evaluate(market(), b, s, D(100))
     assert share_at(c, s, s.quoting.band_fraction) == pytest.approx(c.share)
     assert share_at(c, s, 0.4) > c.share
+
+
+def test_questions_about_past_or_imminent_dates_are_skipped():
+    from pmm.selector import latest_question_date
+
+    now = datetime(2026, 10, 29, 3, tzinfo=UTC)
+    assert latest_question_date("Shipping targeted in Hormuz on October 26, 2026?", now).day == 26
+    assert latest_question_date("#1 seller for the week of October 27 - November 3?", now).month == 11
+    assert latest_question_date("Released by January 3?", now).year == 2027
+    assert latest_question_date("Will Shas be in the next government?", now) is None
+    s = Settings()
+    past = market_from_reward(reward_market(question="Shipping targeted in Hormuz on October 26, 2026?"), now)
+    soon = market_from_reward(reward_market(question="Senate odds on October 30?"), now)
+    later = market_from_reward(reward_market(question="Senate odds on November 9?"), now)
+    assert any("already decided" in r for r in prefilter(past, D("0.5"), s, now))
+    assert any("already decided" in r for r in prefilter(soon, D("0.5"), s, now))
+    assert prefilter(later, D("0.5"), s, now) == []
+
+
+def test_smoother_uses_the_median_of_recent_scans():
+    from pmm.selector import RewardSmoother
+
+    sm = RewardSmoother(3)
+    estimates = []
+    for value in (2.0, 15.0, 2.2):
+        c = Candidate(market(), mid=D("0.5"), expected_daily=value)
+        sm.apply([c])
+        estimates.append(c.expected_daily)
+    assert estimates == [2.0, 8.5, 2.2]  # the one-scan spike never ranks at 15
+
+
+def test_incumbents_need_a_clearly_better_challenger():
+    s = Settings()
+    s.capital.max_markets = 1
+    s.selection.min_total_daily_reward = 0
+
+    def cand(cid, daily):
+        return Candidate(market(condition_id=cid), capital=D(18), expected_daily=daily, mid=D("0.5"))
+
+    held, challenger = cand("held", 2.0), cand("new", 2.4)
+    assert choose([held, challenger], s, D(88), frozenset({"held"}))[0].market.condition_id == "held"
+    challenger.expected_daily = 2.8
+    assert choose([held, challenger], s, D(88), frozenset({"held"}))[0].market.condition_id == "new"

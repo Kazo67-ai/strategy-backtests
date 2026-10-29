@@ -10,6 +10,9 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+import re
+import statistics
+from collections import deque
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -128,6 +131,35 @@ def market_from_gamma(market: Any) -> MarketInfo | None:
     )
 
 
+_MONTHS = {
+    "Jan": 1, "Feb": 2, "Mar": 3, "Apr": 4, "May": 5, "Jun": 6,
+    "Jul": 7, "Aug": 8, "Sep": 9, "Oct": 10, "Nov": 11, "Dec": 12,
+}  # fmt: skip
+_DATE = re.compile(
+    r"\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?"
+    r"(?:,?\s+(\d{4}))?\b"
+)
+
+
+def latest_question_date(question: str, now: datetime) -> datetime | None:
+    """The latest calendar date named in a question ("on October 26", "Nov 3, 2026").
+
+    Without a year, the year that puts the date closest to ``now`` is assumed.
+    """
+    latest = None
+    for month, day, year in _DATE.findall(question):
+        try:
+            if year:
+                found = datetime(int(year), _MONTHS[month], int(day), tzinfo=UTC)
+            else:
+                options = [datetime(now.year + k, _MONTHS[month], int(day), tzinfo=UTC) for k in (-1, 0, 1)]
+                found = min(options, key=lambda d: abs(d - now))
+        except ValueError:  # e.g. "Feb 30"
+            continue
+        latest = found if latest is None or found > latest else latest
+    return latest
+
+
 def prefilter(market: MarketInfo, yes_price: Decimal | None, settings: Settings, now: datetime) -> list[str]:
     sel = settings.selection
     reasons = []
@@ -136,6 +168,13 @@ def prefilter(market: MarketInfo, yes_price: Decimal | None, settings: Settings,
         return reasons
     if market.end_date and market.end_date - now < timedelta(hours=sel.min_hours_to_end):
         reasons.append("ends too soon")
+    if sel.skip_dates_within_hours > 0:
+        named = latest_question_date(market.question, now)
+        # The day named is over at its end, so compare against the end of that day.
+        if named is not None and named + timedelta(days=1) - now < timedelta(
+            hours=sel.skip_dates_within_hours
+        ):
+            reasons.append(f"question is about {named:%b %d}, already decided or too close")
     if any(word.lower() in question for word in sel.exclude_keywords):
         reasons.append("excluded keyword (fast market)")
     if sel.include_keywords and not any(w.lower() in question for w in sel.include_keywords):
@@ -189,15 +228,28 @@ def evaluate(market: MarketInfo, book: Book, settings: Settings, deployable: Dec
     return candidate
 
 
-def choose(candidates: list[Candidate], settings: Settings, deployable: Decimal) -> list[Candidate]:
+def choose(
+    candidates: list[Candidate],
+    settings: Settings,
+    deployable: Decimal,
+    incumbents: frozenset[str] = frozenset(),
+) -> list[Candidate]:
     """Greedy by return on locked cash, pinned markets first, within the cash we may lock.
 
-    Returns nothing when the chosen set's rewards cannot reach the daily payout minimum.
+    Markets we already quote (``incumbents``) get a ``switch_margin`` head start, so a new
+    market has to be clearly better to replace one. Returns nothing when the chosen set's
+    rewards cannot reach the daily payout minimum.
     """
     pinned = set(settings.selection.pinned_condition_ids)
+    bonus = 1 + settings.selection.switch_margin
+
+    def score(c: Candidate) -> float:
+        held = c.market.condition_id in incumbents and c.daily_return > 0
+        return c.daily_return * (bonus if held else 1)
+
     ranked = sorted(
         (c for c in candidates if c.eligible or c.market.condition_id in pinned),
-        key=lambda c: (c.market.condition_id not in pinned, not c.market.snipe, -c.daily_return),
+        key=lambda c: (c.market.condition_id not in pinned, not c.market.snipe, -score(c)),
     )
     chosen: list[Candidate] = []
     remaining = deployable
@@ -221,8 +273,30 @@ def choose(candidates: list[Candidate], settings: Settings, deployable: Decimal)
     return chosen
 
 
+class RewardSmoother:
+    """Median of each market's last few reward estimates: one-scan spikes (up to x7 on
+    real books) should not make the bot switch markets."""
+
+    def __init__(self, scans: int) -> None:
+        self.scans = max(1, scans)
+        self._history: dict[str, deque[float]] = {}
+
+    def apply(self, candidates: list[Candidate]) -> None:
+        for c in candidates:
+            if c.mid is None:
+                continue
+            past = self._history.setdefault(c.market.condition_id, deque(maxlen=self.scans))
+            past.append(c.expected_daily)
+            c.expected_daily = statistics.median(past)
+
+
 async def scan(
-    client: Any, settings: Settings, cash: Decimal, now: datetime | None = None
+    client: Any,
+    settings: Settings,
+    cash: Decimal,
+    now: datetime | None = None,
+    smoother: RewardSmoother | None = None,
+    incumbents: frozenset[str] = frozenset(),
 ) -> tuple[list[Candidate], list[Candidate]]:
     """Return (chosen, every evaluated candidate) using live public data."""
     now = now or datetime.now(UTC)
@@ -295,7 +369,9 @@ async def scan(
         await measure_costs(client, [c for c in eligible if c.market.snipe], settings)
     except Exception as error:  # selection still works on reward estimates alone
         log.warning("trade-tape cost measurement failed: %s", error)
-    chosen = choose([c for c in evaluated if c.mid is not None], settings, deployable)
+    if smoother is not None:
+        smoother.apply(evaluated)
+    chosen = choose([c for c in evaluated if c.mid is not None], settings, deployable, incumbents)
     return [await enrich(client, c) for c in chosen], evaluated
 
 

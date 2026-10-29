@@ -88,6 +88,9 @@ class SelectionSettings:
     # New-pool sniping: a pool's first hours are the least contested (71% of pools under
     # 6 h old offered a >= 30% share vs 11% at 6-24 h), but nobody has measured their
     # trading losses yet, so these slots are small and capped.
+    skip_dates_within_hours: float = 72  # skip questions whose latest date is past or this close
+    smooth_scans: int = 3  # rank on the median reward estimate of the last N scans (1 = off)
+    switch_margin: float = 0.3  # a new market must beat a quoted one by this fraction
     tight_band_min_prints: int = 25  # trades needed before quoting closer than band_fraction
     tight_band_min_days: float = 5
     snipe_enabled: bool = True

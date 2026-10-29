@@ -33,7 +33,7 @@ from pmm.models import ONE, ZERO, Fill, Inventory, MarketInfo, Order
 from pmm.quoting import build_quotes, reconcile
 from pmm.rewards import adjusted_mid, competitor_scores, estimated_share, side_scores
 from pmm.risk import RiskManager
-from pmm.selector import scan
+from pmm.selector import RewardSmoother, scan
 
 log = logging.getLogger(__name__)
 HEARTBEAT_SECONDS = 4.0
@@ -77,6 +77,7 @@ class Bot:
         self._last_scoring = clock()
         self._rewards_day: str | None = None
         self._errors = 0
+        self.smoother = RewardSmoother(settings.selection.smooth_scans)
 
     # --- market set ----------------------------------------------------------------
 
@@ -96,7 +97,14 @@ class Bot:
     async def select_markets(self) -> None:
         self._last_select = self.clock()
         try:
-            chosen, _ = await scan(self.data, self.s, await self.ex.cash(), self.now())
+            chosen, _ = await scan(
+                self.data,
+                self.s,
+                await self.ex.cash(),
+                self.now(),
+                smoother=self.smoother,
+                incumbents=frozenset(self.markets),
+            )
         except Exception as error:
             log.warning("market scan failed, keeping current markets: %s", error)
             return
