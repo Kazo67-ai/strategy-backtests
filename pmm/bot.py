@@ -69,6 +69,7 @@ class Bot:
         self.last_quote: dict[tuple[str, str], Decimal] = {}
         # yes asset -> (condition id, raw book mid when we last quoted), for the guard
         self.quoted_mid: dict[str, tuple[str, Decimal]] = {}
+        self.guard_fired: dict[str, float] = {}  # condition id -> when the guard last pulled
         self.halted = False
         self.stopping = False
         self._last_select = float("-inf")
@@ -177,7 +178,7 @@ class Bot:
             cancel_ids, to_place = reconcile(desired, mine, book.tick, self.s.quoting.requote_ticks)
             await self.ex.cancel(cancel_ids)
             kept = [o for o in mine if o.id not in cancel_ids]
-            if self.risk.cooling_down(cid, self.clock()):  # the guard fired meanwhile
+            if self.guard_fired.get(cid, float("-inf")) >= ts:  # the guard fired during this pass
                 to_place = []
             for want in to_place:
                 order_id = await self.ex.place(want)
@@ -367,7 +368,9 @@ class Bot:
             return
         market = self.markets.get(condition_id) or self.exiting.get(condition_id)
         self.quoted_mid.pop(asset, None)
-        self.risk.start_cooldown(condition_id, self.clock())
+        # Pull now, but leave the cooldown to the next pass's size-filtered mid: in thin
+        # books a few dust shares flash through the top of book and must not cost 10 min.
+        self.guard_fired[condition_id] = self.clock()
         if market is not None:
             await self.ex.cancel_market(market)
             self.resting[condition_id] = []

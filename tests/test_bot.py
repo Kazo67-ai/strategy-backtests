@@ -9,7 +9,7 @@ from pmm.bot import Bot
 from pmm.config import Settings
 from pmm.exchange import PaperExchange
 from pmm.journal import Journal
-from tests.fakes import CID, NO, YES, FakeClient, book, market
+from tests.fakes import CID, NO, YES, FakeClient, book, market, sdk_book
 
 
 class Clock:
@@ -79,7 +79,38 @@ def test_guard_cancels_on_websocket_jump(setup):
     assert run(exchange.open_orders())
     run(bot.on_tick(YES, D("0.54")))
     assert run(exchange.open_orders()) == []
-    assert bot.risk.cooling_down(CID, clock.t)
+    # the REST book did not move (dust flashed through top of book): requote next pass
+    assert not bot.risk.cooling_down(CID, clock.t)
+    clock.t += 10
+    run(bot.step())
+    assert len(run(exchange.open_orders())) == 2
+
+
+def test_guard_firing_during_a_pass_blocks_placement(setup):
+    bot, client, exchange, journal, clock = setup
+    bot.guard_fired[CID] = clock.t  # same instant the pass starts
+    run(bot.step())
+    assert run(exchange.open_orders()) == []
+    clock.t += 10
+    run(bot.step())
+    assert len(run(exchange.open_orders())) == 2
+
+
+def test_fetch_books_batches_and_skips_unknown_ids():
+    from pmm.exchange import BOOK_BATCH, fetch_books
+
+    calls = []
+
+    class Client:
+        async def get_order_books(self, *, asset_ids):
+            calls.append(len(asset_ids))
+            # real CLOB: unknown ids are silently left out, order is not preserved
+            return tuple(sdk_book(a, book()) for a in reversed(asset_ids) if a != "unknown")
+
+    ids = [str(i) for i in range(BOOK_BATCH + 5)] + ["unknown"]
+    books = run(fetch_books(Client(), ids))
+    assert calls == [BOOK_BATCH, 6]
+    assert set(books) == set(ids) - {"unknown"}
 
 
 def test_daily_loss_limit_halts_and_cancels(setup):

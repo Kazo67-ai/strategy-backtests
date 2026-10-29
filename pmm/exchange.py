@@ -21,7 +21,7 @@ from pmm.models import ONE, ZERO, Book, DesiredOrder, Inventory, Level, MarketIn
 
 log = logging.getLogger(__name__)
 BASE_UNITS = Decimal(10) ** 6  # pUSD and outcome tokens have 6 decimals
-BOOK_BATCH = 20
+BOOK_BATCH = 100  # POST /books accepted 500 ids per request in real-server tests (Oct 2026)
 
 
 def book_from_sdk(ob: Any) -> Book:
