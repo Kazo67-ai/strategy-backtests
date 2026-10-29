@@ -1,0 +1,253 @@
+"""Find the reward markets where a small account earns the most per dollar locked.
+
+The pool size alone says little: a $200/day market crowded with professional size pays
+a $50 quote cents, while a $10/day market nobody bothers with can pay dollars. The
+selector prices both: expected $/day = our estimated score share x the daily pool,
+divided by the cash our two quotes lock up.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import logging
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from typing import Any
+
+from pmm.config import Settings
+from pmm.exchange import fetch_books
+from pmm.models import Book, Inventory, MarketInfo
+from pmm.quoting import build_quotes, quote_size
+from pmm.rewards import (
+    adjusted_mid,
+    competitor_scores,
+    estimated_share,
+    max_spread_to_price,
+    side_scores,
+)
+
+log = logging.getLogger(__name__)
+
+
+@dataclass
+class Candidate:
+    market: MarketInfo
+    mid: Decimal | None = None
+    bid: Decimal | None = None
+    ask: Decimal | None = None
+    capital: Decimal = Decimal(0)
+    share: float = 0.0
+    expected_daily: float = 0.0
+    competition: float = 0.0
+    reasons: list[str] = field(default_factory=list)
+
+    @property
+    def eligible(self) -> bool:
+        return not self.reasons
+
+    @property
+    def daily_return(self) -> float:
+        return self.expected_daily / float(self.capital) if self.capital else 0.0
+
+
+def _active_rate(configs: Any, now: datetime) -> Decimal:
+    total = Decimal(0)
+    for config in configs:
+        if config.start_date <= now and (config.end_date is None or now <= config.end_date):
+            total += Decimal(config.rate_per_day)
+    return total
+
+
+def market_from_reward(reward_market: Any, now: datetime) -> MarketInfo | None:
+    """Build a MarketInfo from an SDK ``RewardMarket``; None if it pays nothing now."""
+    tokens = list(reward_market.tokens)
+    if len(tokens) != 2:
+        return None
+    if tokens[0].outcome.strip().lower() == "no":
+        tokens.reverse()
+    rate = _active_rate(reward_market.rewards_config, now)
+    if rate <= 0:
+        return None
+    return MarketInfo(
+        condition_id=str(reward_market.condition_id),
+        question=reward_market.question,
+        yes_asset=str(tokens[0].asset_id),
+        no_asset=str(tokens[1].asset_id),
+        reward_min_size=Decimal(reward_market.rewards_min_size),
+        reward_max_spread=max_spread_to_price(reward_market.rewards_max_spread),
+        daily_rate=rate,
+        end_date=reward_market.end_date,
+        market_id=str(reward_market.market_id),
+        slug=reward_market.market_slug,
+        one_day_change=Decimal(reward_market.one_day_price_change),
+        volume_24h=Decimal(reward_market.volume_24hr),
+    )
+
+
+def market_from_gamma(market: Any) -> MarketInfo | None:
+    """Build a MarketInfo from an SDK gamma ``Market`` (used for positions we hold)."""
+    yes, no = market.outcomes.yes, market.outcomes.no
+    yes_asset = yes.token_id or yes.position_id
+    no_asset = no.token_id or no.position_id
+    if market.condition_id is None or yes_asset is None or no_asset is None:
+        return None
+    rewards = market.rewards
+    max_spread = max_spread_to_price(rewards.rewards_max_spread) or Decimal("0.03")
+    return MarketInfo(
+        condition_id=str(market.condition_id),
+        question=market.question or str(market.condition_id),
+        yes_asset=str(yes_asset),
+        no_asset=str(no_asset),
+        reward_min_size=Decimal(rewards.rewards_min_size or 0),
+        reward_max_spread=max_spread,
+        daily_rate=Decimal(0),
+        end_date=market.state.end_date,
+        tick=Decimal(market.trading.minimum_tick_size or Decimal("0.01")),
+        min_order_size=Decimal(market.trading.minimum_order_size or 5),
+        v2=str(market.version or "").lower() == "v2",
+        market_id=str(market.id),
+        slug=market.slug,
+    )
+
+
+def prefilter(market: MarketInfo, yes_price: Decimal | None, settings: Settings, now: datetime) -> list[str]:
+    sel = settings.selection
+    reasons = []
+    question = market.question.lower()
+    if market.condition_id in sel.pinned_condition_ids:
+        return reasons
+    if market.end_date and market.end_date - now < timedelta(hours=sel.min_hours_to_end):
+        reasons.append("ends too soon")
+    if any(word.lower() in question for word in sel.exclude_keywords):
+        reasons.append("excluded keyword (fast market)")
+    if sel.include_keywords and not any(w.lower() in question for w in sel.include_keywords):
+        reasons.append("outside include_keywords")
+    if abs(market.one_day_change) > Decimal(str(sel.max_one_day_change)):
+        reasons.append(f"moved {market.one_day_change:+.2f} in 24h")
+    if yes_price is not None and not sel.min_mid <= float(yes_price) <= sel.max_mid:
+        reasons.append(f"price {yes_price} outside {sel.min_mid}-{sel.max_mid}")
+    return reasons
+
+
+def evaluate(market: MarketInfo, book: Book, settings: Settings, deployable: Decimal) -> Candidate:
+    """Price one market for our quote size at the configured band position."""
+    market = dataclasses.replace(market, tick=book.tick, min_order_size=book.min_order_size)
+    candidate = Candidate(market)
+    if market.reward_max_spread < book.tick:
+        candidate.reasons.append("reward band narrower than one tick")
+        return candidate
+    params = settings.quoting.params()
+    desired = build_quotes(market, book, Inventory(), params, buy_budget=Decimal(10**9))
+    buys = [o for o in desired if o.side == "BUY"]
+    if len(buys) < 2:
+        candidate.reasons.append("cannot quote both sides (empty or crossed book)")
+        return candidate
+    yes_buy = next(o for o in buys if o.asset_id == market.yes_asset)
+    no_buy = next(o for o in buys if o.asset_id == market.no_asset)
+    mid = adjusted_mid(book, market.reward_min_size)
+    assert mid is not None
+    candidate.mid = mid
+    candidate.bid = yes_buy.price
+    candidate.ask = 1 - no_buy.price
+    candidate.capital = sum((o.price * o.size for o in buys), Decimal(0))
+    mine = side_scores(((o.asset_id, o.side, o.price, o.size) for o in buys), market, mid)
+    others = competitor_scores(book, market, mid)
+    candidate.competition = (others[0] + others[1]) / 2
+    candidate.share = estimated_share(mine, others, float(mid))
+    candidate.expected_daily = candidate.share * float(market.daily_rate)
+
+    if candidate.capital > deployable:
+        candidate.reasons.append(
+            f"needs ${candidate.capital:.0f} for {quote_size(market, params)}-share quotes"
+        )
+    if candidate.expected_daily < settings.selection.min_expected_daily_reward:
+        candidate.reasons.append(
+            f"~${candidate.expected_daily:.2f}/day < ${settings.selection.min_expected_daily_reward:.2f}"
+        )
+    return candidate
+
+
+def choose(candidates: list[Candidate], settings: Settings, deployable: Decimal) -> list[Candidate]:
+    """Greedy by return on locked cash, pinned markets first, within the cash we may lock."""
+    pinned = set(settings.selection.pinned_condition_ids)
+    ranked = sorted(
+        (c for c in candidates if c.eligible or c.market.condition_id in pinned),
+        key=lambda c: (c.market.condition_id not in pinned, -c.daily_return),
+    )
+    chosen: list[Candidate] = []
+    remaining = deployable
+    for candidate in ranked:
+        if len(chosen) >= settings.capital.max_markets:
+            break
+        if candidate.capital <= remaining:
+            chosen.append(candidate)
+            remaining -= candidate.capital
+    return chosen
+
+
+async def scan(
+    client: Any, settings: Settings, cash: Decimal, now: datetime | None = None
+) -> tuple[list[Candidate], list[Candidate]]:
+    """Return (chosen, every evaluated candidate) using live public data."""
+    now = now or datetime.now(UTC)
+    deployable = cash * Decimal(str(1 - settings.capital.reserve_fraction))
+    sel = settings.selection
+    pre: list[tuple[MarketInfo, list[str]]] = []
+    paginator = client.list_reward_markets(
+        order_by="rate_per_day", sort_direction="DESC", page_size=min(500, sel.scan_limit)
+    )
+    seen = 0
+    async for reward_market in paginator.iter_items():
+        seen += 1
+        if seen > sel.scan_limit:
+            break
+        market = market_from_reward(reward_market, now)
+        if market is None:
+            continue
+        yes_price = next((t.price for t in reward_market.tokens if str(t.asset_id) == market.yes_asset), None)
+        pre.append((market, prefilter(market, yes_price, settings, now)))
+
+    # A two-sided quote locks about $1 per share, so cheap-to-quote, well-paid pools first.
+    passing = [m for m, reasons in pre if not reasons]
+    pinned = set(sel.pinned_condition_ids)
+    passing.sort(
+        key=lambda m: (
+            m.condition_id in pinned,
+            m.daily_rate / max(m.reward_min_size, Decimal(1)),
+        ),
+        reverse=True,
+    )
+    shortlist = passing[: sel.book_limit]
+    books = await fetch_books(client, [m.yes_asset for m in shortlist]) if shortlist else {}
+
+    evaluated: list[Candidate] = [Candidate(m, reasons=r) for m, r in pre if r]
+    for market in shortlist:
+        book = books.get(market.yes_asset)
+        if book is None:
+            evaluated.append(Candidate(market, reasons=["no order book"]))
+            continue
+        evaluated.append(evaluate(market, book, settings, deployable))
+    chosen = choose([c for c in evaluated if c.mid is not None], settings, deployable)
+    return [await enrich(client, c) for c in chosen], evaluated
+
+
+async def enrich(client: Any, candidate: Candidate) -> Candidate:
+    """Add protocol version, fee schedule and holding-reward flag from the market API."""
+    market = candidate.market
+    if market.market_id is None:
+        return candidate
+    try:
+        full = await client.get_market(id=market.market_id)
+    except Exception as error:  # informational only; quoting works without it
+        log.debug("market lookup failed for %s: %s", market.market_id, error)
+        return candidate
+    fee = full.trading.fee_schedule
+    candidate.market = dataclasses.replace(
+        market,
+        v2=str(getattr(full.version, "value", full.version) or "").lower() == "v2",
+        fee_rate=Decimal(fee.rate) if fee else Decimal(0),
+        rebate_rate=Decimal(fee.rebate_rate) if fee else Decimal(0),
+        holding_rewards=bool(full.rewards.holding_rewards_enabled),
+    )
+    return candidate

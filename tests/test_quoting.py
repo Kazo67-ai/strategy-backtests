@@ -1,0 +1,90 @@
+from decimal import Decimal as D
+
+from pmm.models import Inventory, Order
+from pmm.quoting import QuoteParams, build_quotes, quote_prices, reconcile
+from tests.fakes import NO, YES, book, market
+
+BIG = D(1000)
+
+
+def by_purpose(orders):
+    return {(o.asset_id, o.side): o for o in orders}
+
+
+def test_flat_inventory_quotes_buy_yes_and_buy_no_inside_the_band():
+    m = market()
+    orders = by_purpose(build_quotes(m, book(), Inventory(), QuoteParams(band_fraction=0.5), BIG))
+    assert set(orders) == {(YES, "BUY"), (NO, "BUY")}
+    assert orders[(YES, "BUY")].price == D("0.48")
+    assert orders[(NO, "BUY")].price == D("0.48")  # = YES ask at 0.52
+    assert all(o.size == 20 for o in orders.values())
+
+
+def test_quotes_never_cross_the_book():
+    m = market(reward_max_spread=D("0.10"))
+    tight = book(bids=(("0.50", 100),), asks=(("0.51", 100),))
+    mid, bid, ask = quote_prices(m, tight, Inventory(), QuoteParams(band_fraction=0.0))
+    assert bid < D("0.51") and ask > D("0.50")
+
+
+def test_long_yes_sells_yes_and_skews_down():
+    m = market()
+    params = QuoteParams(band_fraction=0.5, skew_ticks_per_clip=1.0)
+    flat = quote_prices(m, book(), Inventory(), params)
+    long = quote_prices(m, book(), Inventory(yes=D(20)), params)
+    assert long[1] < flat[1] and long[2] < flat[2]
+    orders = by_purpose(build_quotes(m, book(), Inventory(yes=D(20)), params, BIG))
+    assert orders[(YES, "SELL")].size == 20
+    assert (NO, "BUY") not in orders  # the sell already covers the ask side
+    assert (YES, "BUY") in orders
+
+
+def test_inventory_limit_stops_adding_to_the_position():
+    m = market()
+    params = QuoteParams(max_inventory_usd=D(10))
+    orders = by_purpose(build_quotes(m, book(), Inventory(yes=D(40)), params, BIG))
+    assert (YES, "BUY") not in orders
+    assert (YES, "SELL") in orders
+
+
+def test_budget_drops_the_exposure_adding_buy_first():
+    m = market()
+    orders = build_quotes(m, book(), Inventory(yes=D(3)), QuoteParams(), D(12))
+    assert [(o.asset_id, o.side) for o in orders] == [(NO, "BUY")]
+
+
+def test_exit_only_places_only_sells():
+    m = market()
+    orders = build_quotes(m, book(), Inventory(no=D(12)), QuoteParams(), BIG, exit_only=True)
+    assert [(o.asset_id, o.side, o.size) for o in orders] == [(NO, "SELL", D(12))]
+
+
+def test_dust_inventory_below_min_order_size_is_not_sold():
+    orders = by_purpose(build_quotes(market(), book(), Inventory(yes=D(2)), QuoteParams(), BIG))
+    assert (YES, "SELL") not in orders
+
+
+def test_reconcile_keeps_matching_orders_and_replaces_the_rest():
+    tick = D("0.01")
+    m = market()
+    desired = build_quotes(m, book(), Inventory(), QuoteParams(), BIG)
+    keep = Order("keep", YES, "BUY", D("0.48"), D(20))
+    stale = Order("stale", NO, "BUY", D("0.45"), D(20))
+    extra = Order("extra", YES, "SELL", D("0.60"), D(5))
+    cancel, place = reconcile(desired, [keep, stale, extra], tick)
+    assert sorted(cancel) == ["extra", "stale"]
+    assert [(o.asset_id, o.side, o.price) for o in place] == [(NO, "BUY", D("0.48"))]
+
+
+def test_reconcile_replaces_partially_filled_orders():
+    desired = build_quotes(market(), book(), Inventory(), QuoteParams(), BIG)
+    partial = Order("p", YES, "BUY", D("0.48"), D(8))
+    cancel, place = reconcile(desired, [partial], D("0.01"))
+    assert cancel == ["p"]
+    assert len(place) == 2
+
+
+def test_exposure_counts_the_side_that_can_lose():
+    assert Inventory(yes=D(10)).exposure(D("0.3")) == D(3)
+    assert Inventory(no=D(10)).exposure(D("0.3")) == D(7)
+    assert Inventory(yes=D(10), no=D(10)).exposure(D("0.3")) == 0

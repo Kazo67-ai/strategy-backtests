@@ -1,0 +1,56 @@
+# Copy to config.toml and adjust. Every value here is a starting point, not an
+# optimum: docs/STRATEGY.md explains what each one trades off and how to tune it
+# from your own journal (`python -m pmm report`).
+
+[capital]
+paper_cash = 110            # USD the paper account starts with (~100 EUR)
+reserve_fraction = 0.2      # share of cash never locked in orders
+max_markets = 2             # more markets = thinner slices; each must clear $1/day
+max_total_inventory_usd = 60  # directional exposure across markets before new buys stop
+
+[quoting]
+band_fraction = 0.5         # 0 = at the mid (max reward, max fills), 1 = band edge (no reward)
+min_ticks_from_mid = 1
+size_multiplier = 1.0       # order size = market's reward min size x this
+skew_ticks_per_clip = 1.0   # lean quotes this many ticks per order-size of inventory
+max_skew_ticks = 3
+max_inventory_usd = 30      # per market: stop buying more of a side beyond this
+requote_ticks = 1           # move an order only when the target is this many ticks away
+
+[selection]
+min_expected_daily_reward = 1.0   # Polymarket does not pay amounts under $1
+min_hours_to_end = 72             # resolution approaching = information arriving
+min_mid = 0.10
+max_mid = 0.90
+max_one_day_change = 0.10         # skip markets that moved more than this in 24h
+scan_limit = 500
+book_limit = 60
+# Fast markets where professional latency wins. Remove an entry only with data.
+exclude_keywords = ["up or down", "bitcoin", "ethereum", "solana", "xrp", " vs. ", " vs ", "o/u", "spread:"]
+# Specialise: only markets whose question contains one of these words.
+include_keywords = []
+pinned_condition_ids = []
+reselect_minutes = 60
+
+[risk]
+max_daily_loss_usd = 10     # mark-to-mid loss per UTC day that stops the bot
+vol_window_seconds = 120
+vol_move_limit = 0.03       # mid range within the window that triggers a cooldown
+cooldown_seconds = 600
+guard_move = 0.03           # websocket guard: jump that pulls quotes immediately
+stop_file = "STOP"          # create this file to stop the bot cleanly
+
+# Scheduled news you know about: debates, data releases, court dates, games.
+# [[risk.blackouts]]
+# match = "fed"                       # condition id or part of the question
+# start = 2026-11-04T18:00:00Z
+# end = 2026-11-05T02:00:00Z
+
+[runtime]
+live = false                # true here AND `run --live` are both needed for real orders
+refresh_seconds = 10
+heartbeat = true            # Polymarket cancels all orders ~10 s after the bot stops beating
+websocket_guard = true
+merge_minutes = 10
+journal_path = "data/journal.sqlite"
+log_level = "INFO"

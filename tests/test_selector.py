@@ -1,0 +1,97 @@
+import asyncio
+from datetime import UTC, datetime
+from decimal import Decimal as D
+
+from pmm.config import Settings
+from pmm.selector import Candidate, choose, evaluate, market_from_reward, prefilter, scan
+from tests.fakes import NO, YES, FakeClient, book, market, reward_market
+
+NOW = datetime.now(UTC)
+
+
+def test_market_from_reward_reads_band_in_cents_and_orders_outcomes():
+    rm = reward_market(max_spread=3.5)
+    rm.tokens = tuple(reversed(rm.tokens))  # API order is not guaranteed
+    m = market_from_reward(rm, NOW)
+    assert m.reward_max_spread == D("0.035")
+    assert (m.yes_asset, m.no_asset) == (YES, NO)
+    assert m.daily_rate == 10
+
+
+def test_market_without_active_rewards_is_skipped():
+    assert market_from_reward(reward_market(rate=0), NOW) is None
+
+
+def test_prefilter_reasons():
+    s = Settings()
+    m = market_from_reward(reward_market(question="Bitcoin Up or Down today?"), NOW)
+    assert any("fast market" in r for r in prefilter(m, D("0.5"), s, NOW))
+    m = market_from_reward(reward_market(end_days=1), NOW)
+    assert "ends too soon" in prefilter(m, D("0.5"), s, NOW)
+    m = market_from_reward(reward_market(one_day_change="0.25"), NOW)
+    assert any("moved" in r for r in prefilter(m, D("0.5"), s, NOW))
+    m = market_from_reward(reward_market(), NOW)
+    assert any("outside" in r for r in prefilter(m, D("0.95"), s, NOW))
+    assert prefilter(m, D("0.5"), s, NOW) == []
+
+
+def test_evaluate_prices_share_against_competition():
+    s = Settings()
+    empty = evaluate(market(), book(bids=(("0.49", 10),), asks=(("0.51", 10),)), s, D(100))
+    crowded = evaluate(market(), book(bids=(("0.49", 5000),), asks=(("0.51", 5000),)), s, D(100))
+    assert empty.share > 0.99 and empty.eligible
+    assert crowded.share < 0.01
+    assert not crowded.eligible  # under the $1/day payout minimum
+    assert empty.capital == D("19.20")  # 20 x 0.48 on each side
+
+
+def test_evaluate_rejects_markets_too_big_for_the_bankroll():
+    c = evaluate(
+        market(reward_min_size=D(200)), book(bids=(("0.49", 10),), asks=(("0.51", 10),)), Settings(), D(88)
+    )
+    assert any("needs $" in r for r in c.reasons)
+
+
+def test_choose_by_return_within_cash_and_market_count():
+    s = Settings()
+    s.capital.max_markets = 2
+
+    def cand(cid, capital, daily):
+        c = Candidate(market(condition_id=cid), capital=D(capital), expected_daily=daily, mid=D("0.5"))
+        return c
+
+    picked = choose([cand("a", 50, 1.0), cand("b", 20, 1.0), cand("c", 40, 2.0)], s, D(70))
+    assert [c.market.condition_id for c in picked] == ["b", "c"]
+
+
+def test_scan_end_to_end_offline():
+    client = FakeClient(
+        {YES: book(bids=(("0.49", 30),), asks=(("0.51", 30),))},
+        [
+            reward_market(),
+            reward_market(condition_id="0x" + "cd" * 32, question="BTC up or down?", yes="9", no="8"),
+        ],
+    )
+    chosen, evaluated = asyncio.run(scan(client, Settings(), D(110)))
+    assert [c.market.yes_asset for c in chosen] == [YES]
+    assert len(evaluated) == 2
+
+
+def test_market_from_gamma():
+    from types import SimpleNamespace as NS
+
+    from pmm.selector import market_from_gamma
+
+    gamma = NS(
+        id="7",
+        slug="s",
+        condition_id="0x" + "ab" * 32,
+        question="Q?",
+        version="v1",
+        outcomes=NS(yes=NS(token_id="1", position_id=None), no=NS(token_id="2", position_id=None)),
+        rewards=NS(rewards_max_spread=None, rewards_min_size=None),
+        state=NS(end_date=None),
+        trading=NS(minimum_tick_size=D("0.001"), minimum_order_size=D(5)),
+    )
+    m = market_from_gamma(gamma)
+    assert (m.yes_asset, m.no_asset, m.tick, m.reward_max_spread) == ("1", "2", D("0.001"), D("0.03"))

@@ -1,0 +1,331 @@
+"""Where orders go: Polymarket itself (LiveExchange) or a local simulation (PaperExchange).
+
+Both read real books through the official SDK (``pip install polymarket-client``).
+The paper exchange fills a resting order only when the real book trades through its
+price, so it sees the bad fills (price ran over you) but misses most of the good ones.
+Treat paper results as a pessimistic estimate of spread income.
+"""
+
+from __future__ import annotations
+
+import itertools
+import logging
+from decimal import Decimal
+from typing import Any, Protocol
+
+from pmm.config import Secrets
+from pmm.models import ONE, ZERO, Book, DesiredOrder, Inventory, Level, MarketInfo, Order
+
+log = logging.getLogger(__name__)
+BASE_UNITS = Decimal(10) ** 6  # pUSD and outcome tokens have 6 decimals
+BOOK_BATCH = 20
+
+
+def book_from_sdk(ob: Any) -> Book:
+    bids = sorted((Level(l.price, l.size) for l in ob.bids), key=lambda l: l.price, reverse=True)
+    asks = sorted((Level(l.price, l.size) for l in ob.asks), key=lambda l: l.price)
+    return Book(
+        bids=tuple(bids),
+        asks=tuple(asks),
+        tick=Decimal(ob.tick_size),
+        min_order_size=Decimal(ob.min_order_size),
+        last_trade=ob.last_trade_price,
+    )
+
+
+async def fetch_books(client: Any, asset_ids: list[str]) -> dict[str, Book]:
+    books: dict[str, Book] = {}
+    for start in range(0, len(asset_ids), BOOK_BATCH):
+        chunk = asset_ids[start : start + BOOK_BATCH]
+        for ob in await client.get_order_books(asset_ids=chunk):
+            books[str(ob.asset_id)] = book_from_sdk(ob)
+    return books
+
+
+class Exchange(Protocol):
+    live: bool
+
+    async def books(self, asset_ids: list[str]) -> dict[str, Book]: ...
+    async def open_orders(self) -> list[Order]: ...
+    async def place(self, order: DesiredOrder) -> str | None: ...
+    async def cancel(self, order_ids: list[str]) -> None: ...
+    async def cancel_market(self, market: MarketInfo) -> None: ...
+    async def cancel_all(self) -> None: ...
+    async def cash(self) -> Decimal: ...
+    async def inventory(self, market: MarketInfo) -> Inventory: ...
+    async def merge(self, market: MarketInfo) -> Decimal: ...
+    async def heartbeat(self) -> None: ...
+    async def scoring(self, order_ids: list[str]) -> dict[str, bool]: ...
+    async def close(self) -> None: ...
+
+
+class LiveExchange:
+    """Real orders through ``polymarket.AsyncSecureClient``. Every order is post-only,
+    so it can only ever rest as a maker and never pays the taker fee."""
+
+    live = True
+
+    def __init__(self, client: Any) -> None:
+        self.client = client
+        self._heartbeat_id = ""
+        self._merges_disabled = False
+
+    @classmethod
+    async def connect(cls, secrets: Secrets) -> LiveExchange:
+        from polymarket import AsyncSecureClient, RelayerApiKey
+
+        if not secrets.private_key:
+            raise SystemExit("PM_PRIVATE_KEY is not set (see .env.example)")
+        api_key = None
+        if secrets.relayer_api_key and secrets.relayer_api_key_address:
+            api_key = RelayerApiKey(key=secrets.relayer_api_key, address=secrets.relayer_api_key_address)
+        client = await AsyncSecureClient.create(
+            private_key=secrets.private_key, wallet=secrets.wallet, api_key=api_key
+        )
+        return cls(client)
+
+    async def books(self, asset_ids: list[str]) -> dict[str, Book]:
+        return await fetch_books(self.client, asset_ids)
+
+    async def open_orders(self) -> list[Order]:
+        orders = []
+        async for o in self.client.list_open_orders().iter_items():
+            orders.append(
+                Order(
+                    id=o.id,
+                    asset_id=str(o.asset_id),
+                    side=o.side,
+                    price=Decimal(o.price),
+                    size=Decimal(o.original_size) - Decimal(o.size_matched),
+                )
+            )
+        return orders
+
+    async def place(self, order: DesiredOrder) -> str | None:
+        from polymarket.errors import InsufficientAllowanceError, PolymarketError
+
+        try:
+            response = await self.client.place_limit_order(
+                asset_id=order.asset_id,
+                price=str(order.price),
+                size=str(order.size),
+                side=order.side,
+                post_only=True,
+            )
+        except InsufficientAllowanceError:
+            log.error("Trading approvals are missing. Run: pmm setup-approvals")
+            return None
+        except PolymarketError as error:
+            log.warning("order rejected (%s): %s", type(error).__name__, error)
+            return None
+        if response.ok:
+            return response.order_id
+        log.info("order not accepted: %s %s", response.code, response.message)
+        return None
+
+    async def cancel(self, order_ids: list[str]) -> None:
+        if order_ids:
+            await self.client.cancel_orders(order_ids=order_ids)
+
+    async def cancel_market(self, market: MarketInfo) -> None:
+        await self.client.cancel_market_orders(market=market.condition_id)
+
+    async def cancel_all(self) -> None:
+        await self.client.cancel_all()
+
+    async def cash(self) -> Decimal:
+        result = await self.client.get_balance_allowance(asset_type="COLLATERAL")
+        return Decimal(result.balance) / BASE_UNITS
+
+    async def inventory(self, market: MarketInfo) -> Inventory:
+        asset_type = "CONDITIONAL-V2" if market.v2 else "CONDITIONAL"
+        yes = await self.client.get_balance_allowance(asset_type=asset_type, asset_id=market.yes_asset)
+        no = await self.client.get_balance_allowance(asset_type=asset_type, asset_id=market.no_asset)
+        return Inventory(Decimal(yes.balance) / BASE_UNITS, Decimal(no.balance) / BASE_UNITS)
+
+    async def merge(self, market: MarketInfo) -> Decimal:
+        """Turn YES+NO pairs back into pUSD. Gasless wallets need the Relayer API key."""
+        from polymarket.errors import PolymarketError, UserInputError
+
+        if self._merges_disabled:
+            return ZERO
+        pairs = (await self.inventory(market)).pairs
+        if pairs < ONE:
+            return ZERO
+        try:
+            handle = await self.client.merge_positions(condition_id=market.condition_id, amount="max")
+            await handle.wait()
+        except UserInputError as error:
+            log.warning("merges disabled: %s", error)
+            self._merges_disabled = True
+            return ZERO
+        except PolymarketError as error:
+            log.warning("merge failed for %s: %s", market.condition_id, error)
+            return ZERO
+        return pairs
+
+    async def heartbeat(self) -> None:
+        """Dead-man switch: if no heartbeat reaches Polymarket for ~10 s, it cancels
+        every open order of this API key. Covers crashes, sleep and lost internet."""
+        from polymarket.errors import OrderHeartbeatMismatchError
+
+        try:
+            beat = await self.client.send_order_heartbeat(heartbeat_id=self._heartbeat_id)
+        except OrderHeartbeatMismatchError as error:
+            beat = await self.client.send_order_heartbeat(heartbeat_id=error.heartbeat_id)
+        self._heartbeat_id = beat.heartbeat_id
+
+    async def scoring(self, order_ids: list[str]) -> dict[str, bool]:
+        if not order_ids:
+            return {}
+        return await self.client.get_orders_scoring(order_ids=order_ids)
+
+    async def held_markets(self) -> list[MarketInfo]:
+        """Markets where the account holds at least one share (to unwind after a restart)."""
+        from pmm.selector import market_from_gamma
+
+        conditions = set()
+        async for position in self.client.list_positions(status="OPEN").iter_items():
+            if Decimal(position.current_size) >= ONE:
+                conditions.add(str(position.condition_id))
+        markets = []
+        for condition_id in sorted(conditions):
+            page = await self.client.list_markets(condition_ids=[condition_id], page_size=1).first_page()
+            for item in page.items:
+                info = market_from_gamma(item)
+                if info is not None:
+                    markets.append(info)
+        return markets
+
+    async def earnings(self, date: str) -> dict[str, Decimal]:
+        """Liquidity rewards paid for one UTC day (YYYY-MM-DD), per market."""
+        totals: dict[str, Decimal] = {}
+        async for row in self.client.list_user_earnings_for_day(date=date).iter_items():
+            key = str(row.condition_id)
+            totals[key] = totals.get(key, ZERO) + Decimal(row.earnings)
+        return totals
+
+    async def close(self) -> None:
+        await self.client.close()
+
+
+class PaperExchange:
+    """Simulated account on top of real public order books."""
+
+    live = False
+
+    def __init__(self, client: Any, cash: Decimal) -> None:
+        self.client = client
+        self._cash = cash
+        self._tokens: dict[str, Decimal] = {}
+        self._orders: dict[str, Order] = {}
+        self._markets: dict[str, MarketInfo] = {}
+        self._books: dict[str, Book] = {}
+        self._ids = itertools.count(1)
+
+    def register(self, market: MarketInfo) -> None:
+        self._markets[market.yes_asset] = market
+        self._markets[market.no_asset] = market
+
+    async def books(self, asset_ids: list[str]) -> dict[str, Book]:
+        books = await fetch_books(self.client, asset_ids)
+        self.apply_books(books)
+        return books
+
+    def apply_books(self, books: dict[str, Book]) -> None:
+        """Store fresh books and fill every resting order the market traded through."""
+        self._books.update(books)
+        for order in list(self._orders.values()):
+            market = self._markets.get(order.asset_id)
+            book = self._books.get(market.yes_asset) if market else None
+            if market is None or book is None:
+                continue
+            if self._crossed(order, market, book):
+                self._fill(order)
+
+    @staticmethod
+    def _crossed(order: Order, market: MarketInfo, book: Book) -> bool:
+        is_yes = order.asset_id == market.yes_asset
+        yes_price = order.price if is_yes else ONE - order.price
+        yes_bid = (order.side == "BUY") == is_yes  # BUY YES or SELL NO
+        if yes_bid:
+            return book.best_ask is not None and book.best_ask <= yes_price
+        return book.best_bid is not None and book.best_bid >= yes_price
+
+    def _fill(self, order: Order) -> None:
+        del self._orders[order.id]
+        held = self._tokens.get(order.asset_id, ZERO)
+        if order.side == "BUY":
+            self._cash -= order.price * order.size
+            self._tokens[order.asset_id] = held + order.size
+        else:
+            self._cash += order.price * order.size
+            self._tokens[order.asset_id] = held - order.size
+        log.info("[paper] filled %s %s @ %s", order.side, order.size, order.price)
+
+    def _locked_cash(self) -> Decimal:
+        return sum((o.price * o.size for o in self._orders.values() if o.side == "BUY"), ZERO)
+
+    def _locked_tokens(self, asset_id: str) -> Decimal:
+        return sum(
+            (o.size for o in self._orders.values() if o.side == "SELL" and o.asset_id == asset_id),
+            ZERO,
+        )
+
+    async def open_orders(self) -> list[Order]:
+        return list(self._orders.values())
+
+    async def place(self, order: DesiredOrder) -> str | None:
+        market = self._markets.get(order.asset_id)
+        if market is None:
+            raise KeyError(f"unregistered asset {order.asset_id}")
+        book = self._books.get(market.yes_asset)
+        if order.size < (book.min_order_size if book else market.min_order_size):
+            return None
+        if order.side == "BUY" and order.price * order.size > self._cash - self._locked_cash():
+            log.info("[paper] not enough cash for %s", order)
+            return None
+        if order.side == "SELL" and order.size > (
+            self._tokens.get(order.asset_id, ZERO) - self._locked_tokens(order.asset_id)
+        ):
+            return None
+        resting = Order(f"paper-{next(self._ids)}", order.asset_id, order.side, order.price, order.size)
+        if book is not None and self._crossed(resting, market, book):
+            return None  # post-only: would have taken liquidity
+        self._orders[resting.id] = resting
+        return resting.id
+
+    async def cancel(self, order_ids: list[str]) -> None:
+        for order_id in order_ids:
+            self._orders.pop(order_id, None)
+
+    async def cancel_market(self, market: MarketInfo) -> None:
+        assets = {market.yes_asset, market.no_asset}
+        await self.cancel([o.id for o in self._orders.values() if o.asset_id in assets])
+
+    async def cancel_all(self) -> None:
+        self._orders.clear()
+
+    async def cash(self) -> Decimal:
+        return self._cash
+
+    async def inventory(self, market: MarketInfo) -> Inventory:
+        return Inventory(self._tokens.get(market.yes_asset, ZERO), self._tokens.get(market.no_asset, ZERO))
+
+    async def merge(self, market: MarketInfo) -> Decimal:
+        pairs = (await self.inventory(market)).pairs
+        if pairs <= ZERO:
+            return ZERO
+        self._tokens[market.yes_asset] -= pairs
+        self._tokens[market.no_asset] -= pairs
+        self._cash += pairs
+        return pairs
+
+    async def heartbeat(self) -> None:
+        return None
+
+    async def scoring(self, order_ids: list[str]) -> dict[str, bool]:
+        return {}
+
+    async def close(self) -> None:
+        await self.client.close()

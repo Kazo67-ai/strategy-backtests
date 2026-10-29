@@ -1,0 +1,187 @@
+"""Settings: tunables from config.toml, secrets from the environment (or a local .env)."""
+
+from __future__ import annotations
+
+import os
+import tomllib
+from dataclasses import dataclass, field, fields
+from datetime import UTC, datetime
+from decimal import Decimal
+from pathlib import Path
+from typing import Any, get_type_hints
+
+from pmm.quoting import QuoteParams
+
+# Fast markets where latency decides who wins: short-term crypto, live sports.
+DEFAULT_EXCLUDES = [
+    "up or down",
+    "bitcoin",
+    "ethereum",
+    "solana",
+    "xrp",
+    " vs. ",
+    " vs ",
+    "o/u",
+    "spread:",
+]
+
+
+@dataclass
+class CapitalSettings:
+    paper_cash: Decimal = Decimal(110)  # starting cash for paper trading
+    reserve_fraction: float = 0.2  # cash never locked in orders
+    max_markets: int = 2
+    max_total_inventory_usd: Decimal = Decimal(60)
+
+
+@dataclass
+class QuotingSettings:
+    band_fraction: float = 0.5
+    min_ticks_from_mid: int = 1
+    size_multiplier: Decimal = Decimal(1)
+    skew_ticks_per_clip: float = 1.0
+    max_skew_ticks: int = 3
+    max_inventory_usd: Decimal = Decimal(30)
+    requote_ticks: int = 1
+
+    def params(self) -> QuoteParams:
+        return QuoteParams(
+            band_fraction=self.band_fraction,
+            min_ticks_from_mid=self.min_ticks_from_mid,
+            size_multiplier=self.size_multiplier,
+            skew_ticks_per_clip=self.skew_ticks_per_clip,
+            max_skew_ticks=self.max_skew_ticks,
+            max_inventory_usd=self.max_inventory_usd,
+        )
+
+
+@dataclass
+class SelectionSettings:
+    min_expected_daily_reward: float = 1.0  # Polymarket does not pay out under $1
+    min_hours_to_end: float = 72
+    min_mid: float = 0.10
+    max_mid: float = 0.90
+    max_one_day_change: float = 0.10
+    scan_limit: int = 500
+    book_limit: int = 60
+    exclude_keywords: list[str] = field(default_factory=lambda: list(DEFAULT_EXCLUDES))
+    include_keywords: list[str] = field(default_factory=list)  # set to specialise
+    pinned_condition_ids: list[str] = field(default_factory=list)  # always trade these
+    reselect_minutes: float = 60
+
+
+@dataclass
+class Blackout:
+    match: str  # condition id, or a case-insensitive substring of the question
+    start: datetime
+    end: datetime
+
+
+@dataclass
+class RiskSettings:
+    max_daily_loss_usd: Decimal = Decimal(10)
+    vol_window_seconds: float = 120
+    vol_move_limit: float = 0.03
+    cooldown_seconds: float = 600
+    guard_move: float = 0.03  # websocket guard pulls quotes when the mid moves this far
+    stop_file: str = "STOP"
+    blackouts: list[Blackout] = field(default_factory=list)
+
+
+@dataclass
+class RuntimeSettings:
+    live: bool = False  # must be true in the file *and* --live on the command line
+    refresh_seconds: float = 10
+    heartbeat: bool = True
+    websocket_guard: bool = True
+    merge_minutes: float = 10
+    journal_path: str = "data/journal.sqlite"
+    log_level: str = "INFO"
+
+
+@dataclass
+class Secrets:
+    private_key: str | None = None
+    wallet: str | None = None
+    relayer_api_key: str | None = None
+    relayer_api_key_address: str | None = None
+
+    @classmethod
+    def from_env(cls) -> Secrets:
+        return cls(
+            private_key=os.environ.get("PM_PRIVATE_KEY") or None,
+            wallet=os.environ.get("PM_WALLET") or None,
+            relayer_api_key=os.environ.get("PM_RELAYER_API_KEY") or None,
+            relayer_api_key_address=os.environ.get("PM_RELAYER_API_KEY_ADDRESS") or None,
+        )
+
+
+@dataclass
+class Settings:
+    capital: CapitalSettings = field(default_factory=CapitalSettings)
+    quoting: QuotingSettings = field(default_factory=QuotingSettings)
+    selection: SelectionSettings = field(default_factory=SelectionSettings)
+    risk: RiskSettings = field(default_factory=RiskSettings)
+    runtime: RuntimeSettings = field(default_factory=RuntimeSettings)
+    secrets: Secrets = field(default_factory=Secrets)
+
+
+def _convert(value: Any, hint: Any) -> Any:
+    if hint is Decimal:
+        return Decimal(str(value))
+    if hint is float:
+        return float(value)
+    if hint is int:
+        return int(value)
+    if hint is datetime:
+        parsed = value if isinstance(value, datetime) else datetime.fromisoformat(str(value))
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+    return value
+
+
+def _build(cls: type, data: dict[str, Any], section: str) -> Any:
+    hints = get_type_hints(cls)
+    names = {f.name for f in fields(cls)}
+    unknown = set(data) - names
+    if unknown:
+        raise ValueError(f"[{section}] unknown setting(s): {', '.join(sorted(unknown))}")
+    kwargs = {}
+    for name, value in data.items():
+        if section == "risk" and name == "blackouts":
+            kwargs[name] = [_build(Blackout, item, "risk.blackouts") for item in value]
+        else:
+            kwargs[name] = _convert(value, hints[name])
+    return cls(**kwargs)
+
+
+def load_dotenv(path: Path) -> None:
+    """Minimal KEY=VALUE loader. Existing environment variables win."""
+    if not path.is_file():
+        return
+    for raw in path.read_text().splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+
+
+def load_settings(path: Path | None = None, env_file: Path | None = Path(".env")) -> Settings:
+    if env_file is not None:
+        load_dotenv(env_file)
+    data: dict[str, Any] = {}
+    if path is not None:
+        with path.open("rb") as handle:
+            data = tomllib.load(handle)
+    sections = {
+        "capital": CapitalSettings,
+        "quoting": QuotingSettings,
+        "selection": SelectionSettings,
+        "risk": RiskSettings,
+        "runtime": RuntimeSettings,
+    }
+    unknown = set(data) - set(sections)
+    if unknown:
+        raise ValueError(f"unknown config section(s): {', '.join(sorted(unknown))}")
+    built = {name: _build(cls, data.get(name, {}), name) for name, cls in sections.items()}
+    return Settings(**built, secrets=Secrets.from_env())

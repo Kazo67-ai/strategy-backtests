@@ -1,0 +1,58 @@
+from decimal import Decimal as D
+from pathlib import Path
+
+import pytest
+
+from pmm import report, sim
+from pmm.config import load_settings
+from pmm.journal import Journal
+from pmm.models import Fill
+from tests.fakes import CID, NO, YES, market
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def test_example_config_loads(tmp_path):
+    settings = load_settings(ROOT / "config.example.toml", env_file=None)
+    assert settings.runtime.live is False
+    assert settings.quoting.params().band_fraction == settings.quoting.band_fraction
+    bad = tmp_path / "bad.toml"
+    bad.write_text("[quoting]\nband_fractoin = 0.3\n")
+    with pytest.raises(ValueError, match="band_fractoin"):
+        load_settings(bad, env_file=None)
+
+
+def test_sim_oscillation_earns_and_trend_loses():
+    zigzag = [0.50, 0.48, 0.50, 0.52] * 200
+    trend = [0.90 - 0.03 * i for i in range(25)]
+    calm = sim.replay(zigzag, 0.04, 0.01, 0.5, 20, 60)
+    run_over = sim.replay(trend, 0.04, 0.01, 0.5, 20, 60)
+    assert calm.fills_per_day > 0 and calm.trading_pnl_per_day > 0
+    assert run_over.trading_pnl_per_day < 0
+    assert sim.replay(zigzag, 0.04, 0.01, 1.0, 20, 60).score_factor == 0
+    assert "band" in sim.render([calm], 0.04)
+
+
+def test_report_markouts_show_adverse_selection():
+    j = Journal(":memory:")
+    j.market(market())
+    for t, mid in [(0, 0.50), (30, 0.50), (61, 0.45), (601, 0.40), (3601, 0.40), (4000, 0.40)]:
+        j.snapshot(float(t), CID, mid=mid, est_daily=0.5)
+    j.fill(Fill(CID, YES, "BUY", D("0.48"), D(20), D("0.50"), 30.0, "YES"))
+    j.fill(Fill(CID, NO, "BUY", D("0.48"), D(20), D("0.50"), 30.0, "NO"))
+    (r,) = report.build(j)
+    assert r.fills == 2
+    assert r.capture == pytest.approx(0.8)  # 2 cents each side on 20 shares
+    # long YES from 0.48 and short YES from 0.52, both marked at 0.40
+    assert r.markouts["1h"] == pytest.approx(20 * (0.40 - 0.48) + 20 * (0.52 - 0.40))
+    assert "quoted" in report.render([r], j)
+
+
+def test_report_flags_losing_market():
+    j = Journal(":memory:")
+    j.market(market())
+    for t, mid in [(0, 0.5), (61, 0.3), (601, 0.3), (3601, 0.3), (4000, 0.3)]:
+        j.snapshot(float(t), CID, mid=mid, est_daily=0.2)
+    j.fill(Fill(CID, YES, "BUY", D("0.48"), D(20), D("0.50"), 0.0, "YES"))
+    (r,) = report.build(j)
+    assert r.advice().startswith("losing")

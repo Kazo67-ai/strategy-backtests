@@ -1,0 +1,269 @@
+"""Command line: ``python -m pmm <command>`` (or ``pmm <command>`` once installed)."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import logging
+import sys
+from decimal import Decimal
+from pathlib import Path
+
+from pmm.config import Settings, load_settings
+
+GEOBLOCK_URL = "https://polymarket.com/api/geoblock"
+
+
+def geoblock() -> dict:
+    import httpx
+
+    return httpx.get(GEOBLOCK_URL, timeout=10).json()
+
+
+def _public_client():
+    from polymarket import AsyncPublicClient
+
+    return AsyncPublicClient()
+
+
+async def cmd_check(settings: Settings, _: argparse.Namespace) -> int:
+    ok = True
+    try:
+        geo = geoblock()
+        blocked = bool(geo.get("blocked"))
+        print(
+            f"IP {geo.get('ip')} -> {geo.get('country')}/{geo.get('region')}: "
+            f"{'BLOCKED' if blocked else 'allowed'}"
+        )
+        ok &= not blocked
+    except Exception as error:
+        print(f"geoblock check failed: {error}")
+        ok = False
+    if not settings.secrets.private_key:
+        print("PM_PRIVATE_KEY not set: paper trading only (see docs/GUIDE.md, step 3).")
+        return 0 if ok else 1
+
+    from pmm.exchange import LiveExchange
+
+    exchange = await LiveExchange.connect(settings.secrets)
+    client = exchange.client
+    try:
+        print(f"wallet {client.wallet} ({client.wallet_type})")
+        closed_only = await client.get_closed_only_mode()
+        print(f"closed-only mode: {closed_only}")
+        ok &= not closed_only
+        print(f"pUSD balance: {await exchange.cash():.2f}")
+        approvals = await client.get_trading_approvals_state()
+        print(f"trading approvals complete: {approvals.is_fully_approved}")
+        if not approvals.is_fully_approved:
+            print("  -> run: python -m pmm setup-approvals")
+        has_relayer = bool(settings.secrets.relayer_api_key)
+        print(
+            f"relayer API key: {'set' if has_relayer else 'missing (needed for merges on gasless wallets)'}"
+        )
+    finally:
+        await exchange.close()
+    print("ready" if ok else "NOT ready")
+    return 0 if ok else 1
+
+
+async def cmd_scan(settings: Settings, args: argparse.Namespace) -> int:
+    from pmm.selector import scan
+
+    cash = Decimal(str(args.cash)) if args.cash else settings.capital.paper_cash
+    async with _public_client() as client:
+        chosen, evaluated = await scan(client, settings, cash)
+    priced = sorted(
+        (c for c in evaluated if c.mid is not None),
+        key=lambda c: (not c.eligible, -c.daily_return),
+    )
+    header = ("pool/day", "min", "band", "mid", "locks", "est/day", "ret/day")
+    widths = (8, 5, 5, 5, 6, 7, 7)
+    print(" ".join(f"{h:>{w}}" for h, w in zip(header, widths, strict=True)) + "  market / why not")
+    for c in priced[: args.top]:
+        m = c.market
+        note = "; ".join(c.reasons) or "OK"
+        print(
+            f"{float(m.daily_rate):8.2f} {float(m.reward_min_size):5.0f} {float(m.reward_max_spread):5.3f} "
+            f"{float(c.mid or 0):5.2f} {float(c.capital):6.2f} {c.expected_daily:7.2f} "
+            f"{c.daily_return:7.2%}  {m.question[:60]}  [{note}]"
+        )
+    skipped = len(evaluated) - len(priced)
+    print(f"\n{len(priced)} priced, {skipped} filtered before pricing (fast, ending soon, moving, excluded)")
+    print("chosen:" if chosen else "chosen: none (nothing pays >= the $/day minimum for this bankroll)")
+    for c in chosen:
+        print(f"  {c.market.question[:80]}  ({c.market.condition_id})")
+    return 0
+
+
+async def cmd_run(settings: Settings, args: argparse.Namespace) -> int:
+    from pmm.bot import Bot
+    from pmm.exchange import LiveExchange, PaperExchange
+    from pmm.journal import Journal
+
+    live = args.live
+    if live and not settings.runtime.live:
+        print("--live needs `live = true` under [runtime] in your config too. Refusing.")
+        return 2
+    journal_path = settings.runtime.journal_path
+    if live:
+        if geoblock().get("blocked"):
+            print("Polymarket blocks trading from this IP. Refusing to trade.")
+            return 2
+        exchange = await LiveExchange.connect(settings.secrets)
+        if await exchange.client.get_closed_only_mode():
+            print("Account is in closed-only mode. Refusing to trade.")
+            await exchange.close()
+            return 2
+        data = exchange.client
+    else:
+        data = _public_client()
+        exchange = PaperExchange(data, settings.capital.paper_cash)
+        journal_path = str(Path(journal_path).with_name("paper-" + Path(journal_path).name))
+    journal = Journal(journal_path)
+    bot = Bot(settings, exchange, data, journal)
+    print(
+        f"{'LIVE' if live else 'PAPER'} trading. Journal: {journal_path}. "
+        f"Stop with Ctrl+C or by creating a file named {settings.risk.stop_file}."
+    )
+    try:
+        await bot.run(max_steps=args.steps)
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        pass
+    finally:
+        journal.close()
+        await exchange.close()
+    return 1 if bot.halted else 0
+
+
+async def _with_live(settings: Settings, action) -> int:
+    from pmm.exchange import LiveExchange
+
+    exchange = await LiveExchange.connect(settings.secrets)
+    try:
+        await action(exchange)
+    finally:
+        await exchange.close()
+    return 0
+
+
+async def cmd_setup_approvals(settings: Settings, _: argparse.Namespace) -> int:
+    async def action(exchange) -> None:
+        handle = await exchange.client.setup_trading_approvals()
+        await handle.wait()
+        state = await exchange.client.get_trading_approvals_state()
+        print(f"approvals complete: {state.is_fully_approved} (indexing can lag a few minutes)")
+
+    return await _with_live(settings, action)
+
+
+async def cmd_cancel_all(settings: Settings, _: argparse.Namespace) -> int:
+    async def action(exchange) -> None:
+        await exchange.cancel_all()
+        print("all open orders cancelled")
+
+    return await _with_live(settings, action)
+
+
+async def cmd_merge(settings: Settings, _: argparse.Namespace) -> int:
+    async def action(exchange) -> None:
+        conditions = set()
+        async for position in exchange.client.list_positions(status="MERGEABLE").iter_items():
+            conditions.add(str(position.condition_id))
+        for condition_id in sorted(conditions):
+            handle = await exchange.client.merge_positions(condition_id=condition_id, amount="max")
+            outcome = await handle.wait()
+            print(f"merged {condition_id}: {outcome}")
+        if not conditions:
+            print("nothing to merge")
+
+    return await _with_live(settings, action)
+
+
+async def cmd_report(settings: Settings, args: argparse.Namespace) -> int:
+    from pmm import report
+    from pmm.journal import Journal
+
+    path = args.journal or settings.runtime.journal_path
+    if args.paper and not args.journal:
+        path = str(Path(path).with_name("paper-" + Path(path).name))
+    if not Path(path).exists():
+        print(f"no journal at {path}")
+        return 1
+    journal = Journal(path)
+    print(report.render(report.build(journal), journal))
+    journal.close()
+    return 0
+
+
+async def cmd_sim(settings: Settings, args: argparse.Namespace) -> int:
+    from pmm import sim
+    from pmm.rewards import max_spread_to_price
+
+    async with _public_client() as client:
+        market = await client.get_market(slug=args.slug)
+        asset = market.outcomes.yes.token_id or market.outcomes.yes.position_id
+        max_spread = float(max_spread_to_price(market.rewards.rewards_max_spread))
+        if not max_spread:
+            print("this market has no reward band")
+            return 1
+        tick = float(market.trading.minimum_tick_size or Decimal("0.01"))
+        size = float(market.rewards.rewards_min_size or 20)
+        prices = await sim.price_series(client, str(asset), args.days)
+    if len(prices) < 60:
+        print("not enough price history")
+        return 1
+    bands = [float(b) for b in args.bands.split(",")]
+    results = [sim.replay(prices, max_spread, tick, b, size, size * 3) for b in bands]
+    print(market.question)
+    print(sim.render(results, max_spread))
+    return 0
+
+
+COMMANDS = {
+    "check": (cmd_check, "check location, wallet, balance and approvals"),
+    "scan": (cmd_scan, "rank reward markets for your bankroll"),
+    "run": (cmd_run, "run the bot (paper unless --live)"),
+    "report": (cmd_report, "rewards, fills and markouts per market from the journal"),
+    "sim": (cmd_sim, "replay price history to compare quote distances"),
+    "setup-approvals": (cmd_setup_approvals, "one-time token approvals for trading"),
+    "cancel-all": (cmd_cancel_all, "cancel every open order"),
+    "merge": (cmd_merge, "turn YES+NO pairs back into cash"),
+}
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="pmm", description=__doc__)
+    parser.add_argument("--config", default="config.toml", help="settings file (default config.toml)")
+    sub = parser.add_subparsers(dest="command", required=True)
+    for name, (_, help_text) in COMMANDS.items():
+        p = sub.add_parser(name, help=help_text)
+        if name == "scan":
+            p.add_argument("--cash", type=float, help="bankroll to size for (default paper_cash)")
+            p.add_argument("--top", type=int, default=25)
+        if name == "run":
+            p.add_argument("--live", action="store_true", help="send real orders")
+            p.add_argument("--steps", type=int, help="stop after N loops")
+        if name == "report":
+            p.add_argument("--journal", help="journal file (default from config)")
+            p.add_argument("--paper", action="store_true", help="read the paper-trading journal")
+        if name == "sim":
+            p.add_argument("slug", help="market slug from the polymarket.com URL")
+            p.add_argument("--days", type=float, default=14)
+            p.add_argument("--bands", default="0.2,0.4,0.6,0.8,1.0")
+    args = parser.parse_args(argv)
+    config = Path(args.config)
+    settings = load_settings(config if config.exists() else None)
+    logging.basicConfig(
+        level=settings.runtime.log_level,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    handler = COMMANDS[args.command][0]
+    try:
+        return asyncio.run(handler(settings, args))
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())
