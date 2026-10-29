@@ -10,8 +10,16 @@ Q_two is liquidity that is short YES (YES asks, NO bids). A maker's sample score
     Q_min = max(min(Q_one, Q_two), max(Q_one, Q_two) / c)   if 0.10 <= mid <= 0.90
     Q_min = min(Q_one, Q_two)                               otherwise (two-sided only)
 
-with c = 3. The daily pool is split by each maker's share of the summed Q_min.
-Only orders of at least the market's min size score. Payouts under $1 are not paid.
+with c = 3. Each sample is normalised on its own (our Q_min / everyone's Q_min), the
+per-sample shares are summed over the epoch (one UTC day, up to 1,440 samples taken
+once a minute at a random offset) and normalised again, then multiplied by the
+market's own daily rate (``rate_per_day`` belongs to one condition id, not the event).
+So a maker who is alone in the band gets the whole pool for every minute they are
+alone. Only orders of at least the market's min size score. Payouts under $1 are not
+paid; rewards are paid daily at midnight UTC.
+
+The docs do not define the "size-cutoff-adjusted midpoint" beyond its name, and the
+docs' worked example for Q_two disagrees with its own equation; the equation is used.
 
 Everything here is an estimate built from the public book. Use the account's
 ``get_orders_scoring`` and the daily earnings endpoints to check it against reality.
@@ -126,8 +134,19 @@ def competitor_scores(
     return q_one, q_two
 
 
-def estimated_share(my_q: tuple[float, float], others_q: tuple[float, float], mid: float) -> float:
-    """Our expected fraction of the pool if the book stayed as it is all day.
+# A pool nobody contests right now rarely stays that way for a whole UTC day: the
+# uncontested $200/day pools seen on 2026-10-29 had all started the day before. Cap the
+# planning share so an empty band reads as "half the pool", not "all of it".
+MAX_PLANNING_SHARE = 0.5
+
+
+def estimated_share(
+    my_q: tuple[float, float],
+    others_q: tuple[float, float],
+    mid: float,
+    max_share: float = MAX_PLANNING_SHARE,
+) -> float:
+    """Our expected fraction of the pool if the book stayed as it is all day, capped.
 
     Other makers' Q_min is approximated by the average of the two sides, which is right
     for symmetric two-sided makers and overstates one-sided ones (a conservative bias).
@@ -136,7 +155,7 @@ def estimated_share(my_q: tuple[float, float], others_q: tuple[float, float], mi
     if mine <= 0:
         return 0.0
     others = (others_q[0] + others_q[1]) / 2
-    return mine / (mine + others)
+    return min(mine / (mine + others), max_share)
 
 
 def expected_daily_reward(share: float, market: MarketInfo) -> float:

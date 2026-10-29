@@ -45,7 +45,7 @@ def test_evaluate_prices_share_against_competition():
     s = Settings()
     empty = evaluate(market(), book(bids=(("0.49", 10),), asks=(("0.51", 10),)), s, D(100))
     crowded = evaluate(market(), book(bids=(("0.49", 5000),), asks=(("0.51", 5000),)), s, D(100))
-    assert empty.share > 0.99 and empty.eligible
+    assert empty.share == 0.5 and empty.eligible  # uncontested: capped planning share
     assert crowded.share < 0.01
     assert not crowded.eligible  # under the $1/day payout minimum
     assert empty.capital == D("19.20")  # 20 x 0.48 on each side

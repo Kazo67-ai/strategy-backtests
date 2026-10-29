@@ -62,6 +62,39 @@ def test_competitor_scores_exclude_our_own_orders():
 
 
 def test_estimated_share():
-    assert estimated_share((10, 10), (0, 0), 0.5) == 1
     assert estimated_share((10, 10), (30, 30), 0.5) == pytest.approx(0.25)
     assert estimated_share((0, 0), (30, 30), 0.5) == 0
+
+
+def test_uncontested_share_is_capped_for_planning():
+    assert estimated_share((10, 10), (0, 0), 0.5) == 0.5
+    assert estimated_share((10, 10), (0, 0), 0.5, max_share=1.0) == 1
+
+
+def test_docs_worked_example_first_side():
+    """docs.polymarket.com/programs/liquidity-rewards, step 2: mid 0.50, max spread 3c."""
+    m = market(reward_min_size=D(100), reward_max_spread=D("0.03"))
+    orders = [
+        (YES, "BUY", D("0.49"), D(100)),  # bid on m, 1c
+        (YES, "BUY", D("0.48"), D(200)),  # bid on m, 2c
+        (NO, "SELL", D("0.51"), D(100)),  # ask on m' (NO) @ 0.51 = YES bid @ 0.49, 1c
+    ]
+    q_one, q_two = side_scores(orders, m, D("0.50"))
+    assert q_one == pytest.approx((2 / 3) ** 2 * 100 + (1 / 3) ** 2 * 200 + (2 / 3) ** 2 * 100)
+    assert q_two == 0
+
+
+def test_q_two_counts_yes_asks_and_no_bids():
+    m = market(reward_min_size=D(100), reward_max_spread=D("0.03"))
+    orders = [(YES, "SELL", D("0.515"), D(100)), (NO, "BUY", D("0.48"), D(100))]
+    q_one, q_two = side_scores(orders, m, D("0.50"))
+    assert q_one == 0
+    assert q_two == pytest.approx((1.5 / 3) ** 2 * 100 + (1 / 3) ** 2 * 100)
+
+
+def test_band_edges_follow_the_docs():
+    # [0.10, 0.90] inclusive allows single-sided scoring at 1/3
+    assert q_min(9, 0, 0.10) == pytest.approx(3)
+    assert q_min(9, 0, 0.90) == pytest.approx(3)
+    assert q_min(9, 0, 0.0999) == 0
+    assert q_min(9, 0, 0.9001) == 0
