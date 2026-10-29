@@ -67,8 +67,9 @@ class Bot:
         # last price we quoted per (asset, side): prices fills that settle after the
         # order already left the book
         self.last_quote: dict[tuple[str, str], Decimal] = {}
-        # yes asset -> (condition id, raw book mid when we last quoted), for the guard
-        self.quoted_mid: dict[str, tuple[str, Decimal]] = {}
+        # yes asset -> (condition id, raw book mid when we last quoted, move that pulls
+        # the quotes), for the guard
+        self.quoted_mid: dict[str, tuple[str, Decimal, Decimal]] = {}
         self.guard_fired: dict[str, float] = {}  # condition id -> when the guard last pulled
         self.halted = False
         self.stopping = False
@@ -195,7 +196,8 @@ class Bot:
             self.resting[cid] = kept
             for order in kept:
                 self.last_quote[(order.asset_id, order.side)] = order.price
-            self.quoted_mid[market.yes_asset] = (cid, book.mid or mid)
+            raw_mid = book.mid or mid
+            self.quoted_mid[market.yes_asset] = (cid, raw_mid, self._guard_threshold(market, kept, raw_mid))
             self._snapshot(ts, market, book, mid, kept, inventories[cid])
 
             inv = inventories[cid]
@@ -377,12 +379,34 @@ class Bot:
                     with contextlib.suppress(Exception):
                         await handle.close()
 
+    def _guard_threshold(self, market: MarketInfo, resting: list[Order], mid: Decimal) -> Decimal:
+        """How far the mid may move before the guard pulls our quotes.
+
+        A fixed 3c is wider than our quotes once they sit ~2c from the mid, so a fast 2.5c
+        move would fill us before the guard reacted. The guard therefore fires when the
+        mid has covered ``guard_fraction`` of the way to our nearest order (never less
+        than a tick, never more than ``guard_move``).
+        """
+        cap = Decimal(str(self.s.risk.guard_move))
+        distances = []
+        for o in resting:
+            is_yes = o.asset_id == market.yes_asset
+            yes_price = o.price if is_yes else ONE - o.price
+            is_bid = (o.side == "BUY") == is_yes
+            distance = mid - yes_price if is_bid else yes_price - mid
+            if distance > 0:
+                distances.append(distance)
+        if not distances:
+            return cap
+        relative = min(distances) * Decimal(str(self.s.risk.guard_fraction))
+        return max(market.tick, min(cap, relative))
+
     async def on_tick(self, asset: str, mid: Decimal) -> None:
         entry = self.quoted_mid.get(asset)
         if entry is None:
             return
-        condition_id, quoted = entry
-        if abs(mid - quoted) < Decimal(str(self.s.risk.guard_move)):
+        condition_id, quoted, threshold = entry
+        if abs(mid - quoted) < threshold:
             return
         market = self.markets.get(condition_id) or self.exiting.get(condition_id)
         self.quoted_mid.pop(asset, None)

@@ -116,7 +116,8 @@ class RiskSettings:
     vol_window_seconds: float = 120
     vol_move_limit: float = 0.03
     cooldown_seconds: float = 600
-    guard_move: float = 0.03  # websocket guard pulls quotes when the mid moves this far
+    guard_move: float = 0.03  # websocket guard pulls quotes when the mid moves this far...
+    guard_fraction: float = 0.7  # ...or this fraction of the way to our nearest order, if less
     stop_file: str = "STOP"
     blackouts: list[Blackout] = field(default_factory=list)
 

@@ -226,3 +226,16 @@ def test_per_market_band_is_used_for_quoting(setup):
 
     bot, client, exchange, journal, clock = setup
     assert bot._params_for(replace(market(), band_fraction=0.4)).band_fraction == 0.4
+
+
+def test_guard_fires_before_the_price_reaches_our_orders(setup):
+    bot, client, exchange, journal, clock = setup
+    run(bot.step())
+    _, quoted, threshold = bot.quoted_mid[YES]
+    bid = max(o.price for o in run(exchange.open_orders()) if o.asset_id == YES)
+    assert threshold < quoted - bid  # fires before the mid reaches our bid
+    assert threshold < D("0.03")  # tighter than the old fixed 3c
+    run(bot.on_tick(YES, quoted - threshold / 2))
+    assert run(exchange.open_orders())  # small wiggle: quotes stay
+    run(bot.on_tick(YES, quoted - threshold))
+    assert run(exchange.open_orders()) == []  # pulled before the bid could fill

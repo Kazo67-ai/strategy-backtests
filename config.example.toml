@@ -57,7 +57,8 @@ max_daily_loss_usd = 10     # mark-to-mid loss per UTC day that stops the bot
 vol_window_seconds = 120
 vol_move_limit = 0.03       # mid range within the window that triggers a cooldown
 cooldown_seconds = 600
-guard_move = 0.03           # websocket guard: jump that pulls quotes immediately
+guard_move = 0.03           # websocket guard: jump that pulls quotes immediately...
+guard_fraction = 0.7        # ...or 70% of the way to our nearest order, whichever is smaller
 stop_file = "STOP"          # create this file to stop the bot cleanly
 
 # Scheduled news you know about: debates, data releases, court dates, games.
