@@ -1,4 +1,4 @@
-# HANDOFF: Polymarket market maker (~€100), state as of 2026-10-29 15:25 UTC
+# HANDOFF: Polymarket market maker (~€100), state as of 2026-10-29 15:55 UTC
 
 Read this first. It supersedes `research/BRIEFING.md` (written at 02:00 UTC the same day).
 Details live in the files linked below.
@@ -128,11 +128,33 @@ The bot rescans every 10 minutes:
   at band 0.4.
 - **Both**: 0 fills, 0 errors. About 80% of the estimated reward pace (~$80/day) came from one new pool capped at 50%,
   which is not credible as a steady state. Established markets alone came to about $12/day estimated (unverified).
-- **Version C** (main + guard fix 56ae763) started at **15:20 UTC for 50 minutes**.
+- **Version C** (main + guard fix 56ae763) started at **15:20 UTC for 50 minutes** (ends about 16:10).
   - Config `data/c/config.toml`, journal `data/c/paper-journal.sqlite`, log `data/c/paper-run.log`.
-  - A watcher alerts on errors, fills or a halt. Evaluate it the same way as A and B (journal: snapshots, fills,
-    events).
+  - A watcher alerts on errors, fills or a halt. The status script is
+    `/tmp/claude-0/-home-user-strategy-backtests/c7c414a5-42ee-519e-b7d9-98517ee5c09a/scratchpad/status_c.py`.
   - `data/` is gitignored, so these files exist only in this container.
+  - **Interim results at 15:49 UTC (28 min):**
+    - 0 fills, 0 errors.
+    - **5 guard pulls, all before any fill**, on real moves or thin-book flashes. The largest was Senate >68%,
+      0.42 → 0.505. There were 3 volatility pauses (10 min each) and 2 switches.
+    - Estimated rewards about **$1.38 after 24 min**, counting only time with live quotes. Most of it comes from
+      uncontested markets planned at the 50% cap, so it is not credible as a steady rate.
+    - Markets: Senate odds >68% / 64–66% on Nov 2, "Nobody Wants This" #2 Netflix, Rihanna Spotify,
+      Brazil Q3 GDP 0.0–0.2%, OpenRouter weekly tokens, Steven Snell (Williamson County).
+  - **Two issues found in run C, to fix:**
+    1. **The market set flips between scans.** Netflix and Senate >68% were phased out at 15:41 and were back
+       before 15:49, while OpenRouter and Senate 64–66% dropped out. The smoothing and 30% switch margin should
+       prevent that. Suspects:
+       - several new pools competing for the single new-pool slot;
+       - eligibility flapping, i.e. a market that is rejected in one scan and accepted in the next (trade-replay
+         veto, 24h-move filter).
+
+       Debug by logging each scan's ranking and reasons.
+    2. **Some pauses are not logged.** A volatility pause that starts after the guard already cancelled the orders
+       writes no `pull` event, and the market also gets no snapshots while paused, so it looks "dropped". Log a
+       `pause` event whenever a market is skipped for cooldown or blackout, even with no open orders.
+  - "Senate odds X% on Nov 2" markets follow the main Senate market and jump with it: 4–8.5¢ moves within minutes.
+    They pay well on paper but are jumpy for a maker. Consider excluding them or giving them a wider band.
 
 ## 7. Next steps (in order)
 
@@ -155,6 +177,49 @@ The bot rescans every 10 minutes:
    - O17: rescan every 5 min on Tue/Wed around 04:00 and 21:00–23:00 UTC, when new pools appear;
    - token-aware budget fitting;
    - a date-ladder consistency guard.
+
+## 7b. Risk mitigations (the user wants these; test each on real data first, then build)
+
+Context: in uncontested markets the bot is the only maker. That is where the reward is, but it means:
+- all taker flow, including informed flow, hits our orders;
+- there is often a reason nobody quotes (hard to price, thin, news coming);
+- our own quotes partly define the midpoint we're scored against;
+- competition can arrive quickly. One estimate halved within 4 minutes.
+
+Already in place:
+- the 50% planning cap and 1 new-pool slot with a $10 inventory cap;
+- minimum-size orders (one bad fill costs about $5–10);
+- the relative guard, volatility pause, book-width rule, trade-replay veto, blackouts, past-date filter;
+- the $10 daily loss limit.
+
+New mitigations, in recommended order:
+1. **When alone, quote at the far edge of the band.** This is the best idea and costs almost nothing.
+   - Polymarket normalises each per-minute sample across the makers present. If others' in-band score is 0, our
+     share is 100% at any distance inside the band, so reward is unchanged while fills drop sharply.
+   - Implementation: in `bot.step` / `quoting`, if `competitor_scores(...)` is zero on both sides, use a band of
+     about 0.75–0.8, not 0.9, so a small mid move doesn't push us out of the band before the next 10s requote.
+     Tighten back to the market's band as soon as anyone else is in the band.
+   - Test with `sim.replay_trades` on uncontested markets: reward share unchanged, fewer fills, better trading P&L.
+2. **Step back after a fill.** In thin markets a fill often signals news.
+   - After any fill, widen that market's quotes or pause it for N minutes (e.g. 5) instead of requoting at once.
+   - Test on the real tape: compare the markouts of the second and third fill after a first fill.
+3. **A total cap for uncontested markets**, e.g. $20 across all of them, on top of the $10 new-pool cap. This is a
+   config setting plus a check in `bot.step` when computing `exit_only` and inventory caps.
+4. **Consistency checks against related markets.**
+   - Bucket families must agree with the parent market (e.g. "Senate odds 64–66%" with the main Senate market).
+   - Date ladders must be monotonic ("by Nov 4" ≤ "by Nov 9").
+   - If our mid breaks these, the price is likely stale, so step back. The playbook has a `consistency.py` sketch.
+5. **Verify the share live.** In live mode, log `SecureClient.get_reward_percentages()` next to our estimate and use
+   it instead of the 50% assumption once it is available.
+
+The user also asked, and was told:
+- **Minimum size:** levels under the market's minimum size (often 20) are ignored as competition. Larger levels are
+  counted in full, a conservative overestimate, because the public book shows totals per price, not individual
+  orders. Our own orders are always at least the minimum size and are subtracted from the book first.
+- **Speed:** a 10s refresh is fine, because rewards are sampled once a minute and the guard handles jumps. 5s would be
+  harmless. Faster only adds API load.
+- **A VM close to Polymarket's servers:** not needed for latency. A VM only helps uptime, and only from an allowed
+  country.
 
 ## 8. File map
 
