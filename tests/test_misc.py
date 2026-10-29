@@ -56,3 +56,24 @@ def test_report_flags_losing_market():
     j.fill(Fill(CID, YES, "BUY", D("0.48"), D(20), D("0.50"), 0.0, "YES"))
     (r,) = report.build(j)
     assert r.advice().startswith("losing")
+
+
+def test_trade_replay_fills_from_prints_and_marks_inventory():
+    from pmm.fills import Print
+
+    mids = sim.minute_grid([(0.0, 0.50), (600.0, 0.50)])
+    common = dict(max_spread=0.04, tick=0.01, min_size=20, min_order_size=5, daily_rate=10.0, others_q=0.0)
+    quiet = sim.replay_trades(mids, [], band_fraction=0.5, **common)
+    assert quiet.fills == 0 and quiet.trading_pnl == 0
+    assert quiet.reward == pytest.approx(10.0 * 600 / 86400 + 10.0 * 60 / 86400)  # 11 minutes, sole maker
+    prints = [Print(30.0, 0.45, -1, 20), Print(90.0, 0.55, 1, 20)]  # seller through bid, buyer through ask
+    both = sim.replay_trades(mids, prints, band_fraction=0.5, **common)
+    assert both.fills == 2
+    assert both.trading_pnl == pytest.approx(0.6)  # bought 0.48, then skewed ask sold at 0.51
+    adverse = sim.replay_trades(
+        sim.minute_grid([(0.0, 0.50), (60.0, 0.30), (600.0, 0.30)]),
+        [Print(30.0, 0.30, -1, 20)],
+        band_fraction=0.5,
+        **common,
+    )
+    assert adverse.trading_pnl == pytest.approx(20 * (0.30 - 0.48))

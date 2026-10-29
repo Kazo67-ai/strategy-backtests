@@ -1,19 +1,22 @@
 """Where orders go: Polymarket itself (LiveExchange) or a local simulation (PaperExchange).
 
 Both read real books through the official SDK (``pip install polymarket-client``).
-The paper exchange fills a resting order only when the real book trades through its
-price, so it sees the bad fills (price ran over you) but misses most of the good ones.
-Treat paper results as a pessimistic estimate of spread income.
+The paper exchange fills a resting order when a real taker trade prints at or through
+its price (see ``pmm.fills`` for the exact rule and its queue assumption), or when the
+real book moves through it.
 """
 
 from __future__ import annotations
 
 import itertools
 import logging
+import time
+from collections.abc import Callable
 from decimal import Decimal
 from typing import Any, Protocol
 
 from pmm.config import Secrets
+from pmm.fills import Print, print_from_trade, reaches, yes_terms
 from pmm.models import ONE, ZERO, Book, DesiredOrder, Inventory, Level, MarketInfo, Order
 
 log = logging.getLogger(__name__)
@@ -210,30 +213,102 @@ class LiveExchange:
 
 
 class PaperExchange:
-    """Simulated account on top of real public order books."""
+    """Simulated account on top of real public order books and real trade prints."""
 
     live = False
+    LATE_FILL_SECONDS = 300.0  # trade feeds lag; prints this late can still fill cancelled orders
+    PRINT_PAGE = 200
 
-    def __init__(self, client: Any, cash: Decimal) -> None:
+    def __init__(self, client: Any, cash: Decimal, clock: Callable[[], float] = time.time) -> None:
         self.client = client
+        self.clock = clock
         self._cash = cash
         self._tokens: dict[str, Decimal] = {}
         self._orders: dict[str, Order] = {}
+        self._born: dict[str, float] = {}
+        self._dead: list[tuple[Order, float, float]] = []  # (order, placed, cancelled)
         self._markets: dict[str, MarketInfo] = {}
         self._books: dict[str, Book] = {}
         self._ids = itertools.count(1)
+        self._print_since: dict[str, float] = {}
+        self._seen_prints: set[tuple] = set()
+        self.print_fills = 0
+        self.cross_fills = 0
+        self.max_print_lag = 0.0
 
     def register(self, market: MarketInfo) -> None:
         self._markets[market.yes_asset] = market
         self._markets[market.no_asset] = market
+        self._print_since.setdefault(market.condition_id, self.clock())
 
     async def books(self, asset_ids: list[str]) -> dict[str, Book]:
         books = await fetch_books(self.client, asset_ids)
+        await self.poll_prints()
         self.apply_books(books)
         return books
 
+    async def poll_prints(self) -> None:
+        """Fetch the newest real taker trades of every registered market and fill against them."""
+        if not hasattr(self.client, "list_trades"):
+            return
+        markets = {m.condition_id: m for m in self._markets.values()}
+        for condition_id, market in markets.items():
+            try:
+                page = await self.client.list_trades(
+                    condition_id=condition_id, taker_only=True, page_size=self.PRINT_PAGE
+                ).first_page()
+            except Exception as error:  # paper mode keeps going without prints
+                log.debug("trade feed failed for %s: %s", condition_id, error)
+                continue
+            since = self._print_since.get(condition_id, 0.0)
+            prints = []
+            for t in page.items:
+                ts = t.timestamp.timestamp()
+                key = (t.transaction_hash, str(t.asset_id), str(t.price), str(t.size), t.side)
+                if ts < since or key in self._seen_prints:
+                    continue
+                self._seen_prints.add(key)
+                self.max_print_lag = max(self.max_print_lag, self.clock() - ts)
+                prints.append(
+                    print_from_trade(
+                        asset_id=str(t.asset_id),
+                        side=t.side,
+                        price=float(t.price),
+                        size=float(t.size),
+                        ts=ts,
+                        yes_asset=market.yes_asset,
+                    )
+                )
+            self.apply_prints(market, sorted(prints, key=lambda p: p.ts))
+
+    def apply_prints(self, market: MarketInfo, prints: list[Print]) -> None:
+        """Fill orders that were resting when each print happened, best price first."""
+        assets = {market.yes_asset, market.no_asset}
+        cutoff = self.clock() - self.LATE_FILL_SECONDS
+        self._dead = [d for d in self._dead if d[2] >= cutoff]
+        for p in prints:
+            candidates: list[tuple[Order, bool]] = [
+                (o, True) for o in self._orders.values() if o.asset_id in assets and self._born[o.id] <= p.ts
+            ]
+            candidates += [
+                (o, False) for o, born, died in self._dead if o.asset_id in assets and born <= p.ts < died
+            ]
+            hit = []
+            for order, alive in candidates:
+                side, price = yes_terms(order.asset_id, order.side, order.price, market.yes_asset)
+                if reaches(p, side, float(price)):
+                    hit.append((price if side == "ask" else -price, order, alive))
+            left = Decimal(str(p.size))
+            for _, order, alive in sorted(hit, key=lambda h: h[0]):
+                if left <= 0:
+                    break
+                size = min(left, order.size)
+                self._fill(order, size, alive)
+                self.print_fills += 1
+                left -= size
+
     def apply_books(self, books: dict[str, Book]) -> None:
-        """Store fresh books and fill every resting order the market traded through."""
+        """Store fresh books and fill every resting order the market moved through."""
         self._books.update(books)
         for order in list(self._orders.values()):
             market = self._markets.get(order.asset_id)
@@ -241,7 +316,8 @@ class PaperExchange:
             if market is None or book is None:
                 continue
             if self._crossed(order, market, book):
-                self._fill(order)
+                self._fill(order, order.size, True)
+                self.cross_fills += 1
 
     @staticmethod
     def _crossed(order: Order, market: MarketInfo, book: Book) -> bool:
@@ -252,16 +328,23 @@ class PaperExchange:
             return book.best_ask is not None and book.best_ask <= yes_price
         return book.best_bid is not None and book.best_bid >= yes_price
 
-    def _fill(self, order: Order) -> None:
-        del self._orders[order.id]
+    def _fill(self, order: Order, size: Decimal, alive: bool) -> None:
         held = self._tokens.get(order.asset_id, ZERO)
         if order.side == "BUY":
-            self._cash -= order.price * order.size
-            self._tokens[order.asset_id] = held + order.size
+            self._cash -= order.price * size
+            self._tokens[order.asset_id] = held + size
         else:
-            self._cash += order.price * order.size
-            self._tokens[order.asset_id] = held - order.size
-        log.info("[paper] filled %s %s @ %s", order.side, order.size, order.price)
+            self._cash += order.price * size
+            self._tokens[order.asset_id] = held - size
+        rest = Order(order.id, order.asset_id, order.side, order.price, order.size - size)
+        if alive:
+            if rest.size > 0:
+                self._orders[order.id] = rest
+            else:
+                del self._orders[order.id]
+        else:
+            self._dead = [(rest, b, d) if o.id == order.id else (o, b, d) for o, b, d in self._dead]
+        log.info("[paper] filled %s %s @ %s", order.side, size, order.price)
 
     def _locked_cash(self) -> Decimal:
         return sum((o.price * o.size for o in self._orders.values() if o.side == "BUY"), ZERO)
@@ -293,18 +376,22 @@ class PaperExchange:
         if book is not None and self._crossed(resting, market, book):
             return None  # post-only: would have taken liquidity
         self._orders[resting.id] = resting
+        self._born[resting.id] = self.clock()
         return resting.id
 
     async def cancel(self, order_ids: list[str]) -> None:
+        now = self.clock()
         for order_id in order_ids:
-            self._orders.pop(order_id, None)
+            order = self._orders.pop(order_id, None)
+            if order is not None:
+                self._dead.append((order, self._born.pop(order_id, now), now))
 
     async def cancel_market(self, market: MarketInfo) -> None:
         assets = {market.yes_asset, market.no_asset}
         await self.cancel([o.id for o in self._orders.values() if o.asset_id in assets])
 
     async def cancel_all(self) -> None:
-        self._orders.clear()
+        await self.cancel(list(self._orders))
 
     async def cash(self) -> Decimal:
         return self._cash

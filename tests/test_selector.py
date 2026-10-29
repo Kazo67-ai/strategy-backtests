@@ -2,11 +2,17 @@ import asyncio
 from datetime import UTC, datetime
 from decimal import Decimal as D
 
-from pmm.config import Settings
+from pmm.config import Settings as _Settings
 from pmm.selector import Candidate, choose, evaluate, market_from_reward, prefilter, scan
 from tests.fakes import NO, YES, FakeClient, book, market, reward_market
 
 NOW = datetime.now(UTC)
+
+
+def Settings():  # noqa: N802 - the price arithmetic in these tests assumes band 0.5
+    s = _Settings()
+    s.quoting.band_fraction = 0.5
+    return s
 
 
 def test_market_from_reward_reads_band_in_cents_and_orders_outcomes():

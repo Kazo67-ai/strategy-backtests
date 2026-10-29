@@ -36,7 +36,7 @@ class CapitalSettings:
 
 @dataclass
 class QuotingSettings:
-    band_fraction: float = 0.5
+    band_fraction: float = 0.6
     min_ticks_from_mid: int = 1
     size_multiplier: Decimal = Decimal(1)
     skew_ticks_per_clip: float = 1.0

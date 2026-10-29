@@ -9,7 +9,7 @@ max_markets = 2             # more markets = thinner slices; each must clear $1/
 max_total_inventory_usd = 60  # directional exposure across markets before new buys stop
 
 [quoting]
-band_fraction = 0.5         # 0 = at the mid (max reward, max fills), 1 = band edge (no reward)
+band_fraction = 0.6         # 0 = at the mid (max reward, max fills), 1 = band edge (no reward); 0.6 from research/study.py
 min_ticks_from_mid = 1
 size_multiplier = 1.0       # order size = market's reward min size x this
 skew_ticks_per_clip = 1.0   # lean quotes this many ticks per order-size of inventory

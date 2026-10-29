@@ -8,3 +8,5 @@ __pycache__/
 .pytest_cache/
 .claude/
 .ruff_cache/
+research/data/
+research/logs/
