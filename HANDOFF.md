@@ -1,4 +1,4 @@
-# HANDOFF: Polymarket market maker (~€100), state as of 2026-10-29 16:00 UTC
+# HANDOFF: Polymarket market maker (~€100), state as of 2026-10-29 16:20 UTC
 
 Read this first. It supersedes `research/BRIEFING.md` (written at 02:00 UTC the same day).
 Details live in the files linked below.
@@ -199,7 +199,7 @@ The bot rescans every 10 minutes:
 ## 7. Next steps (in order)
 
 1. **Paper run C is evaluated (§6): the guard fix works.**
-   - Open a PR for 56ae763 and this handoff file.
+   - The PR for 56ae763, this handoff file and `pmm latency` (§7c) is open; merge it.
    - Then fix the market flipping and the unlogged pauses (§6 issues 1–2).
    - Then build mitigations 1–2 from §7b, test-first.
 2. **User, on their own computer** (checklist in docs/GUIDE.md §3; the user already has the steps):
@@ -302,21 +302,48 @@ speed of each step, without risking money. The plan is to send real orders that 
 - With the user's own key (no `--throwaway`) the heartbeat is skipped. It must not run while the bot runs on the same
   key, because heartbeat IDs would clash.
 
-**Current state, not yet verified or committed:**
-- `pmm/latency.py`: the test logic (`run_latency`, `Timing`, `render`).
-- `pmm/cli.py`: the `cmd_latency` command and its `--throwaway`/`--tries` arguments, wired in.
+**State:** built, tested and committed (5ebf044).
+- `pmm/latency.py`: the test logic.
+- `pmm/cli.py`: the `latency` command.
 - `tests/test_latency.py`: three offline safety tests (blocked IP → no post; funded wallet → no post; empty wallet in
   an allowed location → posts and records the rejection).
+- 112 tests pass.
+
+**Timings from this cloud container** (US/OH, through the egress proxy), measured 2026-10-29 ~16:15 UTC with
+`python -m pmm latency --throwaway --tries 3`:
+
+| Step | min ms | median | max ms | Result |
+|---|---|---|---|---|
+| login (derive API key) | 980 | 980 | 980 | OK (throwaway EOA) |
+| reward markets (first page) | 2934 | 2934 | 2934 | large payload |
+| one order book | 136 | 141 | 145 | |
+| 10 order books (one request) | 141 | 142 | 145 | batching is free |
+| live feed: first event | 1312 | 1312 | 1312 | connect + subscribe + first message |
+| pUSD balance | 144 | 159 | 475 | balance 0.00 |
+| list open orders | 143 | 148 | 155 | |
+| cancel all | 143 | 145 | 145 | |
+| heartbeat (dead-man switch) | 151 | 156 | 168 | |
+| sign order locally | 4 | 4 | 385 | the first signature warms up |
+| post order (must be rejected) | - | - | - | **skipped: Polymarket blocks trading from this IP** |
+
+**What the numbers mean:**
+- Every live API path the bot uses works against the real servers: login, data, balance, open orders, cancel,
+  heartbeat, live feed and signing. Only order posting is untested, and that can only be tested from an allowed
+  location.
+- A REST round trip takes about 150 ms from here. One bot pass makes about 11 calls with 4 markets (books in one
+  batch, open orders, cash, 2 balances per market). Run one after another, that's about 1.6 s, well inside the 10 s
+  loop. Parallelising the balance calls with `asyncio.gather` would bring it under 0.5 s if ever needed.
+- **Guard reaction time** is the live-feed message delivery plus one cancel (about 150 ms), so it is sub-second. The
+  1.3 s first-event figure is a one-time connection cost.
+- **Signing is about 4 ms**, so it isn't a bottleneck.
+- The reward-markets scan (about 3 s per 500-market page) only runs at reselect, every 10 minutes.
+- Numbers from the user's home will differ. That's what step 1 below measures.
 
 **Next steps:**
-1. Run `ruff check pmm tests`, `ruff format --check pmm tests` and `pytest`. Fix anything, then commit.
-2. Run `python -m pmm latency --throwaway` **here**. It covers everything except posting, which it skips because of
-   the geoblock. Record the timings below.
-3. **The user runs `python -m pmm latency --throwaway` on their own machine** in an allowed country. That gives the
-   real order-path test: signing, posting, the "not enough balance" rejection, timings from their location.
-4. Open a PR with the guard fix (56ae763), this handoff file and the latency command. The user said yes to the PR.
-
-**Timings from this cloud container (US/OH):** to be filled in after step 2.
+1. **The user runs `python -m pmm latency --throwaway` on their own machine** in an allowed country. That gives the
+   real order-path test: signing, posting, the expected "not enough balance" rejection, and timings from their
+   location. No keys or money are needed.
+2. Merge the PR containing the guard fix (56ae763), this handoff file and the latency command.
 
 ## 8. File map
 
