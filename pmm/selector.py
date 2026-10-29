@@ -30,6 +30,7 @@ from pmm.rewards import (
 
 log = logging.getLogger(__name__)
 SNIPE_BOOK_LIMIT = 30  # new pools priced per scan, on top of book_limit
+BAND_VETO_MARGIN = 0.25  # $/day a wider band must net above the closest one to replace it
 
 
 @dataclass
@@ -46,6 +47,7 @@ class Candidate:
     reasons: list[str] = field(default_factory=list)
     trading_daily: float | None = None  # replayed trading P&L $/day (negative = cost)
     measured: bool = False  # False: no trade history, trading_daily is the prior
+    book: Any = field(default=None, repr=False)  # the book it was priced on
 
     @property
     def eligible(self) -> bool:
@@ -148,7 +150,7 @@ def prefilter(market: MarketInfo, yes_price: Decimal | None, settings: Settings,
 def evaluate(market: MarketInfo, book: Book, settings: Settings, deployable: Decimal) -> Candidate:
     """Price one market for our quote size at the configured band position."""
     market = dataclasses.replace(market, tick=book.tick, min_order_size=book.min_order_size)
-    candidate = Candidate(market)
+    candidate = Candidate(market, book=book)
     if market.reward_max_spread < book.tick:
         candidate.reasons.append("reward band narrower than one tick")
         return candidate
@@ -323,7 +325,7 @@ async def measure_costs(
         span_days = (prints[-1].ts - prints[0].ts) / 86400 if len(prints) > 1 else 0.0
         enough = len(prints) >= sel.tight_band_min_prints and span_days >= sel.tight_band_min_days
         bands = sorted({q.band_fraction, *(b for b in q.band_choices if enough or b >= q.band_fraction)})
-        best: tuple[float, float, float, float] | None = None  # net, band, reward, trading
+        results: list[tuple[float, float, float, float]] = []  # band, reward, trading, net
         for band in bands:
             res = replay_trades(
                 mids,
@@ -345,18 +347,37 @@ async def measure_costs(
                 max_one_day_change=sel.max_one_day_change,
             )
             trading = res.trading_pnl / res.days if res.days > 0 else 0.0
-            share = rescale_share(c.share, q.band_fraction, band)
-            reward = share * float(m.daily_rate)
-            if best is None or reward + trading > best[0]:
-                best = (reward + trading, band, reward, trading)
-        assert best is not None
-        _, band, reward, trading = best
+            reward = share_at(c, settings, band) * float(m.daily_rate)
+            results.append((band, reward, trading, reward + trading))
+        # Out of sample, the closest allowed band won (research/OPTIMIZATIONS.md section 5),
+        # so the tape replay only vetoes it when a wider band clearly nets more.
+        band, reward, trading, net = results[0]
+        for wider in results[1:]:
+            if wider[3] > net + BAND_VETO_MARGIN:
+                band, reward, trading, net = wider
         if band != q.band_fraction:
             c.market = dataclasses.replace(m, band_fraction=band)
             c.share, c.expected_daily = reward / float(m.daily_rate) if m.daily_rate else 0.0, reward
         c.trading_daily, c.measured = trading, True
         if c.net_daily <= 0:
             c.reasons.append(f"trading cost ${-(c.trading_daily or 0):.2f}/day eats the reward")
+
+
+def share_at(c: Candidate, settings: Settings, band: float) -> float:
+    """Our pool share quoting at ``band``, scored on the book the candidate was priced on."""
+    if c.book is None:
+        return rescale_share(c.share, settings.quoting.band_fraction, band)
+    params = dataclasses.replace(settings.quoting.params(), band_fraction=band)
+    buys = [
+        o
+        for o in build_quotes(c.market, c.book, Inventory(), params, buy_budget=Decimal(10**9))
+        if o.side == "BUY"
+    ]
+    mid = adjusted_mid(c.book, c.market.reward_min_size)
+    if mid is None or len(buys) < 2:
+        return 0.0
+    mine = side_scores(((o.asset_id, o.side, o.price, o.size) for o in buys), c.market, mid)
+    return estimated_share(mine, competitor_scores(c.book, c.market, mid), float(mid))
 
 
 def rescale_share(share: float, from_band: float, to_band: float) -> float:

@@ -168,3 +168,14 @@ def test_rescale_share_for_a_closer_band():
     assert rescale_share(0.10, 0.6, 0.4) == pytest.approx(2.25 / (2.25 + 9))
     assert rescale_share(0.5, 0.6, 0.4) == 0.5  # uncontested stays at the cap
     assert rescale_share(0.0, 0.6, 0.4) == 0.0
+
+
+def test_share_at_scores_the_real_quotes_on_the_book():
+    from pmm.selector import share_at
+
+    s = Settings()
+    s.quoting.band_fraction = 0.6  # 0.5 and 0.4 round to the same tick in this book
+    b = book(bids=(("0.49", 200),), asks=(("0.51", 200),))
+    c = evaluate(market(), b, s, D(100))
+    assert share_at(c, s, s.quoting.band_fraction) == pytest.approx(c.share)
+    assert share_at(c, s, 0.4) > c.share

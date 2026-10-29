@@ -88,7 +88,7 @@ class SelectionSettings:
     # New-pool sniping: a pool's first hours are the least contested (71% of pools under
     # 6 h old offered a >= 30% share vs 11% at 6-24 h), but nobody has measured their
     # trading losses yet, so these slots are small and capped.
-    tight_band_min_prints: int = 50  # trades needed before quoting closer than band_fraction
+    tight_band_min_prints: int = 25  # trades needed before quoting closer than band_fraction
     tight_band_min_days: float = 5
     snipe_enabled: bool = True
     snipe_max_age_hours: float = 6.0

@@ -163,3 +163,63 @@ Same replay as finding 1, at band 0.6, 30 markets. Default fill rule first; the 
 - Default for `unmeasured_cost_per_day`:
   - nothing new measured;
   - the forward paper runs in the scratchpad (fwd3–5) recorded 0 fills, so they say nothing yet.
+
+---
+
+## 5. Verification of band 0.4 (2026-10-29 02:55–03:05 UTC, against commit b774867)
+
+**Scripts.**
+- `research/band_oos.py --set original|fresh` prices our share from the live book at band 0.6 and at 0.4.
+  - It uses the selector's own `evaluate`, which includes tick rounding and the min-ticks floor.
+  - It splits the 7-day tape in half by time. It picks the band on the first half (reward + replayed trading; needs ≥25 prints in that half) and scores the second half.
+- `research/check_measure_costs.py` runs the implemented `scan` → `measure_costs` and compares `rescale_share` with `evaluate`.
+
+### Test 1: out of sample in time (the original 30 markets; second-half net, $/day summed)
+
+| Fill rule | Always 0.6 | Always 0.4 | Pick per market | 0.4 picked in |
+|---|---|---|---|---|
+| default | +9.46 | **+17.93** | +13.94 | 22 of 30 |
+| strict (queue-safe) | +6.64 | **+16.27** | +13.62 | 21 of 30 |
+
+- Second-half trading cost of 0.4 vs 0.6: −3.2 (default) and −2.1 (strict) over 30 markets, which is about $0.07–0.11 per market-day.
+- 0.4 lost out of sample in 6–7 of 30 markets. Those losses total −$1.9 (strict) to −$5.2 (default); the worst single market is −$0.82 (strict, Likud) and −$2.1 (default).
+
+### Test 2: out of sample in markets (25 fresh markets, none in the original 30)
+
+The fresh set is mostly giant Senate/governor pools where our share is about 0, plus Brazil CPI, NVIDIA #2, Fed and the House ladders. Excluding the one market at the 50% cap (Argentina, the same at both bands):
+
+| Fill rule | Always 0.6 | Always 0.4 | Pick (incl. the capped market) vs always 0.4 |
+|---|---|---|---|
+| default | +1.88 | **+7.07** | 49.86 vs 49.03 |
+| strict | +0.80 | **+3.59** | 43.97 vs 45.65 |
+
+- 0.4 lost in 6 of 24 markets, worst −$0.57/day.
+
+### Test 3: the implemented code (fresh scan, 15 markets measured)
+
+- **Which markets moved to 0.4.** `measure_costs` moved only **Shas** (net +5.49) and **Otzma** (+1.66).
+  - Capped/uncontested pools stay at 0.6. That is correct: `rescale_share` keeps the cap, so 0.4 gains no reward there.
+  - Thin-tape markets (Houthi ×3, Hormuz, CCTV, birth rate) stay at 0.6 because of the 50-print/5-day rule, even though their share would roughly double (Hormuz 0.16 → 0.30).
+- **Rescaling.** The quadratic `rescale_share` matches `evaluate` at the median (ratio 2.25 in both sets), but tick rounding moves individual markets:
+  - 6.5-tick bands: the distance goes from 4 to 3 ticks, so the real ratio is (3.5/2.5)² = 1.96, not 2.25. Rescale **overstates by 12–13%**: Shas 0.039 vs 0.034, birth rate, Houthi.
+  - 4.5-tick bands at a half-tick mid: 3.5 to 2.5 ticks, so rescale **understates**. Bolsonaro: evaluate 0.008 vs rescale 0.005.
+  - The `min_ticks_from_mid` floor (1 tick) did not bind in any measured market. It only binds when the band is below about 2.5 ticks.
+
+### Verdict: **keep 0.4, with two changes**
+
+1. **The claim holds.**
+   - Quoting at 0.4 instead of 0.6 roughly doubled second-half net in both out-of-sample tests and under both fill rules: +$8.5 to +$9.6 on the original 30 markets, and +$2.8 to +$5.2 on 24 fresh markets.
+   - The extra trading cost is about $0.003–0.11 per market-day.
+2. **The per-market pick added nothing over "always 0.4" out of sample.**
+   - It was worse in 3 of 4 comparisons; it beat "always 0.4" only on the fresh set with default fills (+$0.8).
+   - Most of the gap comes from the print requirement, which blocked the Israeli coalition markets: few prints in the first half, then gains at 0.4.
+   - Keep the replay as a veto, which the current code does. Optionally lower `tight_band_min_prints` to 25 (for a 7-day window). Out-of-sample losers are small (worst −$0.82/day), so the 50-print rule mostly costs reward.
+3. **Change: compute the 0.4 share with `evaluate`, not `rescale_share`.**
+   - In `measure_costs`, rerun `side_scores` on the 0.4 quotes from `build_quotes` with `band_fraction=0.4`. The book is already fetched in `scan`; pass it along or keep it on the Candidate.
+   - That removes the ±13–40% per-market error from tick rounding.
+   - Test: a 6.5-tick-band market where evaluate's 0.4/0.6 share ratio is 1.96, and `measure_costs` uses 1.96.
+4. **Caveats.**
+   - 0.5 was not tested.
+   - Neither half-window held a large news jump in most markets.
+   - Rewards use today's book for both halves.
+   - Keep the guard and cooldown, and watch paper markouts at 0.4 before going live.

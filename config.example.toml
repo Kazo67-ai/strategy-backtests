@@ -16,6 +16,7 @@ skew_ticks_per_clip = 1.0   # lean quotes this many ticks per order-size of inve
 max_skew_ticks = 3
 max_inventory_usd = 30      # per market: stop buying more of a side beyond this
 requote_ticks = 1           # move an order only when the target is this many ticks away
+band_choices = [0.4, 0.6]   # per market: the closest wins unless its real trades say otherwise
 
 [selection]
 min_expected_daily_reward = 0.25  # per market
@@ -35,6 +36,8 @@ include_keywords = []
 pinned_condition_ids = []
 reselect_minutes = 60
 max_book_width = 3.0              # skip books whose spread exceeds this many reward bands
+tight_band_min_prints = 25        # trades needed (over tight_band_min_days) to quote closer than band_fraction
+tight_band_min_days = 5
 # New-pool sniping: quote pools in their first hours, before competition arrives.
 # Their trading losses are unmeasured, so slots and inventory are small.
 snipe_enabled = true
