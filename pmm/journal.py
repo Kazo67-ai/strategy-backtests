@@ -1,0 +1,108 @@
+"""SQLite journal of everything the bot sees and does.
+
+The data is the long-term edge: it tells you which markets actually pay after
+adverse selection, and feeds ``pmm report`` and your own tuning.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+import time
+from pathlib import Path
+
+from pmm.models import Fill, MarketInfo
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS markets (
+    condition_id TEXT PRIMARY KEY, question TEXT, slug TEXT, daily_rate REAL,
+    min_size REAL, max_spread REAL, first_seen REAL
+);
+CREATE TABLE IF NOT EXISTS snapshots (
+    ts REAL, condition_id TEXT, mid REAL, best_bid REAL, best_ask REAL,
+    bid REAL, ask REAL, est_share REAL, est_daily REAL, yes REAL, no REAL
+);
+CREATE INDEX IF NOT EXISTS snapshots_market_ts ON snapshots (condition_id, ts);
+CREATE TABLE IF NOT EXISTS fills (
+    ts REAL, condition_id TEXT, asset_id TEXT, outcome TEXT, side TEXT,
+    price REAL, size REAL, mid REAL
+);
+CREATE TABLE IF NOT EXISTS equity (ts REAL, cash REAL, inventory REAL, equity REAL);
+CREATE TABLE IF NOT EXISTS rewards (
+    date TEXT, condition_id TEXT, earnings REAL, PRIMARY KEY (date, condition_id)
+);
+CREATE TABLE IF NOT EXISTS events (ts REAL, kind TEXT, condition_id TEXT, detail TEXT);
+"""
+
+
+class Journal:
+    def __init__(self, path: str | Path) -> None:
+        if str(path) != ":memory:":
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+        self.db = sqlite3.connect(str(path))
+        self.db.executescript(SCHEMA)
+
+    def close(self) -> None:
+        self.db.commit()
+        self.db.close()
+
+    def market(self, m: MarketInfo) -> None:
+        self.db.execute(
+            "INSERT OR IGNORE INTO markets VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                m.condition_id,
+                m.question,
+                m.slug,
+                float(m.daily_rate),
+                float(m.reward_min_size),
+                float(m.reward_max_spread),
+                time.time(),
+            ),
+        )
+
+    def snapshot(self, ts: float, condition_id: str, **values: float | None) -> None:
+        cols = ("mid", "best_bid", "best_ask", "bid", "ask", "est_share", "est_daily", "yes", "no")
+        self.db.execute(
+            "INSERT INTO snapshots VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (ts, condition_id, *(values.get(c) for c in cols)),
+        )
+
+    def fill(self, f: Fill) -> None:
+        self.db.execute(
+            "INSERT INTO fills VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                f.ts,
+                f.condition_id,
+                f.asset_id,
+                f.outcome,
+                f.side,
+                float(f.price),
+                float(f.size),
+                None if f.mid is None else float(f.mid),
+            ),
+        )
+
+    def equity(self, ts: float, cash: float, inventory: float) -> None:
+        self.db.execute("INSERT INTO equity VALUES (?, ?, ?, ?)", (ts, cash, inventory, cash + inventory))
+
+    def reward(self, date: str, condition_id: str, earnings: float) -> None:
+        self.db.execute("INSERT OR REPLACE INTO rewards VALUES (?, ?, ?)", (date, condition_id, earnings))
+
+    def event(self, kind: str, condition_id: str | None = None, detail: str = "") -> None:
+        self.db.execute("INSERT INTO events VALUES (?, ?, ?, ?)", (time.time(), kind, condition_id, detail))
+
+    def commit(self) -> None:
+        self.db.commit()
+
+    # --- readers for reports -------------------------------------------------------
+
+    def rows(self, sql: str, params: tuple = ()) -> list[tuple]:
+        return list(self.db.execute(sql, params))
+
+    def mid_at(self, condition_id: str, ts: float) -> float | None:
+        """First recorded mid at or after ``ts``."""
+        row = self.db.execute(
+            "SELECT mid FROM snapshots WHERE condition_id = ? AND ts >= ? AND mid IS NOT NULL "
+            "ORDER BY ts LIMIT 1",
+            (condition_id, ts),
+        ).fetchone()
+        return None if row is None else row[0]

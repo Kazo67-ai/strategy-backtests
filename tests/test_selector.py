@@ -1,0 +1,224 @@
+import asyncio
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal as D
+
+import pytest
+
+from pmm.config import Settings as _Settings
+from pmm.selector import Candidate, choose, evaluate, market_from_reward, prefilter, scan
+from tests.fakes import NO, YES, FakeClient, book, market, reward_market
+
+NOW = datetime.now(UTC)
+
+
+def Settings():  # noqa: N802 - the price arithmetic in these tests assumes band 0.5
+    s = _Settings()
+    s.quoting.band_fraction = 0.5
+    return s
+
+
+def test_market_from_reward_reads_band_in_cents_and_orders_outcomes():
+    rm = reward_market(max_spread=3.5)
+    rm.tokens = tuple(reversed(rm.tokens))  # API order is not guaranteed
+    m = market_from_reward(rm, NOW)
+    assert m.reward_max_spread == D("0.035")
+    assert (m.yes_asset, m.no_asset) == (YES, NO)
+    assert m.daily_rate == 10
+
+
+def test_market_without_active_rewards_is_skipped():
+    assert market_from_reward(reward_market(rate=0), NOW) is None
+
+
+def test_prefilter_reasons():
+    s = Settings()
+    m = market_from_reward(reward_market(question="Bitcoin Up or Down today?"), NOW)
+    assert any("fast market" in r for r in prefilter(m, D("0.5"), s, NOW))
+    m = market_from_reward(reward_market(end_days=1), NOW)
+    assert "ends too soon" in prefilter(m, D("0.5"), s, NOW)
+    m = market_from_reward(reward_market(one_day_change="0.25"), NOW)
+    assert any("moved" in r for r in prefilter(m, D("0.5"), s, NOW))
+    m = market_from_reward(reward_market(), NOW)
+    assert any("outside" in r for r in prefilter(m, D("0.95"), s, NOW))
+    assert prefilter(m, D("0.5"), s, NOW) == []
+
+
+def test_evaluate_prices_share_against_competition():
+    s = Settings()
+    empty = evaluate(market(), book(bids=(("0.49", 10),), asks=(("0.51", 10),)), s, D(100))
+    crowded = evaluate(market(), book(bids=(("0.49", 5000),), asks=(("0.51", 5000),)), s, D(100))
+    assert empty.share == 0.5 and empty.eligible  # uncontested: capped planning share
+    assert crowded.share < 0.01
+    assert not crowded.eligible  # under the $1/day payout minimum
+    assert empty.capital == D("19.20")  # 20 x 0.48 on each side
+
+
+def test_evaluate_rejects_markets_too_big_for_the_bankroll():
+    c = evaluate(
+        market(reward_min_size=D(200)), book(bids=(("0.49", 10),), asks=(("0.51", 10),)), Settings(), D(88)
+    )
+    assert any("needs $" in r for r in c.reasons)
+
+
+def test_choose_by_return_within_cash_and_market_count():
+    s = Settings()
+    s.capital.max_markets = 2
+
+    def cand(cid, capital, daily):
+        c = Candidate(market(condition_id=cid), capital=D(capital), expected_daily=daily, mid=D("0.5"))
+        return c
+
+    picked = choose([cand("a", 50, 1.0), cand("b", 20, 1.0), cand("c", 40, 2.0)], s, D(70))
+    assert [c.market.condition_id for c in picked] == ["b", "c"]
+
+
+def test_scan_end_to_end_offline():
+    client = FakeClient(
+        {YES: book(bids=(("0.49", 30),), asks=(("0.51", 30),))},
+        [
+            reward_market(),
+            reward_market(condition_id="0x" + "cd" * 32, question="BTC up or down?", yes="9", no="8"),
+        ],
+    )
+    chosen, evaluated = asyncio.run(scan(client, Settings(), D(110)))
+    assert [c.market.yes_asset for c in chosen] == [YES]
+    assert len(evaluated) == 2
+
+
+def test_market_from_gamma():
+    from types import SimpleNamespace as NS
+
+    from pmm.selector import market_from_gamma
+
+    gamma = NS(
+        id="7",
+        slug="s",
+        condition_id="0x" + "ab" * 32,
+        question="Q?",
+        version="v1",
+        outcomes=NS(yes=NS(token_id="1", position_id=None), no=NS(token_id="2", position_id=None)),
+        rewards=NS(rewards_max_spread=None, rewards_min_size=None),
+        state=NS(end_date=None),
+        trading=NS(minimum_tick_size=D("0.001"), minimum_order_size=D(5)),
+    )
+    m = market_from_gamma(gamma)
+    assert (m.yes_asset, m.no_asset, m.tick, m.reward_max_spread) == ("1", "2", D("0.001"), D("0.03"))
+
+
+def test_payout_minimum_applies_to_the_days_total():
+    s = Settings()
+    s.capital.max_markets = 4
+
+    def cand(cid, daily):
+        return Candidate(market(condition_id=cid), capital=D(18), expected_daily=daily, mid=D("0.5"))
+
+    assert choose([cand("a", 0.4), cand("b", 0.4)], s, D(88)) == []
+    picked = choose([cand("a", 0.4), cand("b", 0.4), cand("c", 0.3)], s, D(88))
+    assert [c.market.condition_id for c in picked] == ["a", "b", "c"]
+
+
+def test_new_pools_are_marked_and_keep_their_wide_books():
+    from dataclasses import replace
+
+    now = datetime.now(UTC)
+    rm = reward_market()
+    rm.created_at = now - timedelta(hours=2)
+    m = market_from_reward(rm, now)
+    assert 1.9 < m.pool_age_hours < 2.1
+    wide = book(bids=(("0.40", 30),), asks=(("0.60", 30),))  # 5x the 4c band
+    s = Settings()
+    assert any("wider" in r for r in evaluate(market(), wide, s, D(100)).reasons)
+    assert not any("wider" in r for r in evaluate(replace(market(), snipe=True), wide, s, D(100)).reasons)
+
+
+def test_choose_reserves_a_capped_number_of_snipe_slots():
+    from dataclasses import replace
+
+    s = Settings()
+    s.capital.max_markets = 4
+    s.selection.snipe_max_markets = 1
+
+    def cand(cid, daily, snipe=False):
+        m = replace(market(condition_id=cid), snipe=snipe)
+        return Candidate(m, capital=D(18), expected_daily=daily, mid=D("0.5"))
+
+    picked = choose([cand("a", 3.0), cand("n1", 0.5, True), cand("n2", 0.4, True), cand("b", 2.0)], s, D(88))
+    assert [c.market.condition_id for c in picked] == ["n1", "a", "b"]
+
+
+def test_scan_also_looks_at_the_newest_pools():
+    now = datetime.now(UTC)
+    fresh = reward_market(condition_id="0x" + "ee" * 32, question="Brand new pool?", yes="77", no="78")
+    fresh.created_at = now - timedelta(hours=1)
+    client = FakeClient(
+        {
+            YES: book(bids=(("0.49", 30),), asks=(("0.51", 30),)),
+            "77": book(bids=(("0.40", 30),), asks=(("0.60", 30),)),
+        },
+        [reward_market(), fresh],
+    )
+    chosen, _ = asyncio.run(scan(client, Settings(), D(110)))
+    assert chosen[0].market.snipe and chosen[0].market.yes_asset == "77"
+
+
+def test_rescale_share_for_a_closer_band():
+    from pmm.selector import rescale_share
+
+    # contested: 10% at 0.6 -> our score x2.25 at 0.4 -> 0.2 share
+    assert rescale_share(0.10, 0.6, 0.4) == pytest.approx(2.25 / (2.25 + 9))
+    assert rescale_share(0.5, 0.6, 0.4) == 0.5  # uncontested stays at the cap
+    assert rescale_share(0.0, 0.6, 0.4) == 0.0
+
+
+def test_share_at_scores_the_real_quotes_on_the_book():
+    from pmm.selector import share_at
+
+    s = Settings()
+    s.quoting.band_fraction = 0.6  # 0.5 and 0.4 round to the same tick in this book
+    b = book(bids=(("0.49", 200),), asks=(("0.51", 200),))
+    c = evaluate(market(), b, s, D(100))
+    assert share_at(c, s, s.quoting.band_fraction) == pytest.approx(c.share)
+    assert share_at(c, s, 0.4) > c.share
+
+
+def test_questions_about_past_or_imminent_dates_are_skipped():
+    from pmm.selector import latest_question_date
+
+    now = datetime(2026, 10, 29, 3, tzinfo=UTC)
+    assert latest_question_date("Shipping targeted in Hormuz on October 26, 2026?", now).day == 26
+    assert latest_question_date("#1 seller for the week of October 27 - November 3?", now).month == 11
+    assert latest_question_date("Released by January 3?", now).year == 2027
+    assert latest_question_date("Will Shas be in the next government?", now) is None
+    s = Settings()
+    past = market_from_reward(reward_market(question="Shipping targeted in Hormuz on October 26, 2026?"), now)
+    soon = market_from_reward(reward_market(question="Senate odds on October 30?"), now)
+    later = market_from_reward(reward_market(question="Senate odds on November 9?"), now)
+    assert any("already decided" in r for r in prefilter(past, D("0.5"), s, now))
+    assert any("already decided" in r for r in prefilter(soon, D("0.5"), s, now))
+    assert prefilter(later, D("0.5"), s, now) == []
+
+
+def test_smoother_uses_the_median_of_recent_scans():
+    from pmm.selector import RewardSmoother
+
+    sm = RewardSmoother(3)
+    estimates = []
+    for value in (2.0, 15.0, 2.2):
+        c = Candidate(market(), mid=D("0.5"), expected_daily=value)
+        sm.apply([c])
+        estimates.append(c.expected_daily)
+    assert estimates == [2.0, 8.5, 2.2]  # the one-scan spike never ranks at 15
+
+
+def test_incumbents_need_a_clearly_better_challenger():
+    s = Settings()
+    s.capital.max_markets = 1
+    s.selection.min_total_daily_reward = 0
+
+    def cand(cid, daily):
+        return Candidate(market(condition_id=cid), capital=D(18), expected_daily=daily, mid=D("0.5"))
+
+    held, challenger = cand("held", 2.0), cand("new", 2.4)
+    assert choose([held, challenger], s, D(88), frozenset({"held"}))[0].market.condition_id == "held"
+    challenger.expected_daily = 2.8
+    assert choose([held, challenger], s, D(88), frozenset({"held"}))[0].market.condition_id == "new"

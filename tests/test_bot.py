@@ -1,0 +1,228 @@
+"""End-to-end loop on the paper exchange with scripted books."""
+
+import asyncio
+from decimal import Decimal as D
+
+import pytest
+
+from pmm.bot import Bot
+from pmm.config import Settings
+from pmm.exchange import PaperExchange
+from pmm.journal import Journal
+from tests.fakes import CID, NO, YES, FakeClient, book, market, sdk_book
+
+
+class Clock:
+    def __init__(self):
+        self.t = 1_000_000.0
+
+    def __call__(self):
+        return self.t
+
+
+@pytest.fixture
+def setup(tmp_path):
+    settings = Settings()
+    settings.quoting.band_fraction = 0.5  # the price arithmetic below assumes 0.5
+    settings.risk.stop_file = str(tmp_path / "STOP")
+    client = FakeClient({YES: book()})
+    exchange = PaperExchange(client, D(110))
+    journal = Journal(":memory:")
+    clock = Clock()
+    bot = Bot(settings, exchange, client, journal, clock=clock)
+    bot.set_markets([market()])
+    return bot, client, exchange, journal, clock
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def test_first_step_quotes_both_sides(setup):
+    bot, client, exchange, journal, clock = setup
+    run(bot.step())
+    orders = run(exchange.open_orders())
+    assert sorted((o.asset_id, o.side, o.price) for o in orders) == [
+        (YES, "BUY", D("0.48")),
+        (NO, "BUY", D("0.48")),
+    ]
+    assert journal.rows("SELECT COUNT(*) FROM snapshots")[0][0] == 1
+
+
+def test_fill_is_journaled_and_inventory_is_offered_back(setup):
+    bot, client, exchange, journal, clock = setup
+    run(bot.step())
+    # someone sells YES down to our 0.48 bid (a 2.5 cent move: below the volatility limit)
+    client.books[YES] = book(bids=(("0.47", 100),), asks=(("0.48", 100),))
+    clock.t += 10
+    run(bot.step())
+    fills = journal.rows("SELECT outcome, side, price, size FROM fills")
+    assert fills == [("YES", "BUY", 0.48, 20.0)]
+    orders = {(o.asset_id, o.side) for o in run(exchange.open_orders())}
+    assert (YES, "SELL") in orders  # exit the inventory instead of buying NO
+
+
+def test_volatility_pulls_quotes(setup):
+    bot, client, exchange, journal, clock = setup
+    run(bot.step())
+    client.books[YES] = book(bids=(("0.40", 100),), asks=(("0.70", 100),))  # mid 0.55, no cross
+    clock.t += 10
+    run(bot.step())
+    assert run(exchange.open_orders()) == []
+    assert journal.rows("SELECT kind FROM events WHERE kind = 'pull'")
+
+
+def test_guard_cancels_on_websocket_jump(setup):
+    bot, client, exchange, journal, clock = setup
+    run(bot.step())
+    run(bot.on_tick(YES, D("0.50")))
+    assert run(exchange.open_orders())
+    run(bot.on_tick(YES, D("0.54")))
+    assert run(exchange.open_orders()) == []
+    # the REST book did not move (dust flashed through top of book): requote next pass
+    assert not bot.risk.cooling_down(CID, clock.t)
+    clock.t += 10
+    run(bot.step())
+    assert len(run(exchange.open_orders())) == 2
+
+
+def test_guard_firing_during_a_pass_blocks_placement(setup):
+    bot, client, exchange, journal, clock = setup
+    bot.guard_fired[CID] = clock.t  # same instant the pass starts
+    run(bot.step())
+    assert run(exchange.open_orders()) == []
+    clock.t += 10
+    run(bot.step())
+    assert len(run(exchange.open_orders())) == 2
+
+
+def test_fetch_books_batches_and_skips_unknown_ids():
+    from pmm.exchange import BOOK_BATCH, fetch_books
+
+    calls = []
+
+    class Client:
+        async def get_order_books(self, *, asset_ids):
+            calls.append(len(asset_ids))
+            # real CLOB: unknown ids are silently left out, order is not preserved
+            return tuple(sdk_book(a, book()) for a in reversed(asset_ids) if a != "unknown")
+
+    ids = [str(i) for i in range(BOOK_BATCH + 5)] + ["unknown"]
+    books = run(fetch_books(Client(), ids))
+    assert calls == [BOOK_BATCH, 6]
+    assert set(books) == set(ids) - {"unknown"}
+
+
+def test_daily_loss_limit_halts_and_cancels(setup):
+    bot, client, exchange, journal, clock = setup
+    bot.s.risk.max_daily_loss_usd = D(5)
+    run(bot.step())
+    exchange._cash -= D(10)  # simulate a loss
+    clock.t += 10
+    run(bot.step())
+    assert bot.halted
+    assert run(exchange.open_orders()) == []
+
+
+def test_merge_does_not_count_as_a_fill(setup):
+    bot, client, exchange, journal, clock = setup
+    run(bot.step())
+    exchange._tokens = {YES: D(20), NO: D(20)}
+    exchange._cash -= D("19.20")
+    clock.t += 10
+    run(bot.step())
+    fills_before = journal.rows("SELECT COUNT(*) FROM fills")[0][0]
+    run(bot.merge_pairs())
+    clock.t += 10
+    run(bot.step())
+    assert journal.rows("SELECT COUNT(*) FROM fills")[0][0] == fills_before
+    assert run(exchange.inventory(market())).pairs == 0
+
+
+def test_run_stops_on_stop_file_and_cleans_up(setup, tmp_path):
+    bot, client, exchange, journal, clock = setup
+    bot.s.runtime.refresh_seconds = 0
+    bot.s.runtime.websocket_guard = False
+
+    async def no_scan():
+        bot._last_select = clock.t
+
+    bot.select_markets = no_scan
+    run(bot.run(max_steps=2))
+    assert run(exchange.open_orders()) == []
+    (tmp_path / "STOP").write_text("")
+    run(bot.run(max_steps=5))
+    assert journal.rows("SELECT COUNT(*) FROM snapshots")[0][0] == 2
+
+
+def test_deselected_market_only_unwinds(setup):
+    bot, client, exchange, journal, clock = setup
+    exchange._tokens = {YES: D(20)}
+    bot.set_markets([])
+    bot.exiting = {CID: market()}
+    exchange.register(market())
+    run(bot.step())
+    assert [(o.asset_id, o.side) for o in run(exchange.open_orders())] == [(YES, "SELL")]
+
+
+def test_fill_that_settles_late_is_priced_from_the_last_quote(setup):
+    bot, client, exchange, journal, clock = setup
+    run(bot.step())
+    bot.resting = {CID: []}  # the order already left the book when the balance moved
+    exchange._tokens = {YES: D(20)}
+    clock.t += 10
+    run(bot.step())
+    assert journal.rows("SELECT outcome, side, price FROM fills") == [("YES", "BUY", 0.48)]
+
+
+def test_fill_edge_uses_the_mid_while_the_order_rested(setup):
+    bot, client, exchange, journal, clock = setup
+    run(bot.step())
+    client.books[YES] = book(bids=(("0.47", 100),), asks=(("0.48", 100),))
+    clock.t += 10
+    run(bot.step())
+    assert journal.rows("SELECT mid FROM fills") == [(0.50,)]
+
+
+def test_leftover_positions_are_adopted_for_unwinding(setup):
+    bot, client, exchange, journal, clock = setup
+    other = market(condition_id="0x" + "ef" * 32, yes_asset="333", no_asset="444")
+
+    async def held_markets():
+        return [market(), other]
+
+    exchange.held_markets = held_markets
+    run(bot.adopt_positions())
+    assert list(bot.exiting) == [other.condition_id]  # the quoted market is not "exiting"
+
+
+def test_a_market_whose_balance_lookup_fails_is_skipped(setup):
+    bot, client, exchange, journal, clock = setup
+    broken = market(condition_id="0x" + "ef" * 32, yes_asset="333", no_asset="444")
+    bot.exiting[broken.condition_id] = broken
+    original = exchange.inventory
+
+    async def inventory(m):
+        if m.condition_id == broken.condition_id:
+            raise RuntimeError("v2 asset")
+        return await original(m)
+
+    exchange.inventory = inventory
+    run(bot.step())
+    assert len(run(exchange.open_orders())) == 2
+
+
+def test_snipe_markets_hold_less_inventory(setup):
+    from dataclasses import replace
+
+    bot, client, exchange, journal, clock = setup
+    bot.s.selection.snipe_max_inventory_usd = D(10)
+    assert bot._params_for(market()).max_inventory_usd == bot.params.max_inventory_usd
+    assert bot._params_for(replace(market(), snipe=True)).max_inventory_usd == D(10)
+
+
+def test_per_market_band_is_used_for_quoting(setup):
+    from dataclasses import replace
+
+    bot, client, exchange, journal, clock = setup
+    assert bot._params_for(replace(market(), band_fraction=0.4)).band_fraction == 0.4

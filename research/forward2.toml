@@ -1,0 +1,6 @@
+# Paper forward test #2: the new selector (book width cap, weather excluded,
+# trade-tape costs, 3000-market scan) on live Polymarket books.
+[runtime]
+refresh_seconds = 10
+journal_path = "research/logs/forward2.sqlite"
+log_level = "INFO"
