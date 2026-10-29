@@ -112,11 +112,14 @@ async def cmd_costs(settings: Settings, args: argparse.Namespace) -> int:
     print(f"  capital lock: {settings.costs.capital_rate:.0%}/year on cash in orders")
     async with _public_client() as client:
         _, evaluated = await scan(client, settings, cash)
-    measured = sorted((c for c in evaluated if c.expected_costs), key=lambda c: -c.net_daily)
-    print(f"\n{'reward':>7} {'costs':>7} {'net':>7}  market")
-    print("(costs = locked capital - maker rebate - trading P&L replayed on the real trade tape)")
+    measured = sorted((c for c in evaluated if c.trading_daily is not None), key=lambda c: -c.net_daily)
+    print(f"\n{'reward':>7} {'trading':>8} {'net':>7}  market")
+    print("(trading = spread capture minus adverse selection, replayed on 7 days of real trades;")
+    print(" * = no trade history, charged the unmeasured_cost_per_day prior instead)")
     for c in measured[: args.top]:
-        print(f"{c.expected_daily:7.2f} {c.expected_costs:7.2f} {c.net_daily:7.2f}  {c.market.question[:70]}")
+        flag = " " if c.measured else "*"
+        row = f"{c.expected_daily:7.2f} {c.trading_daily:8.2f}{flag}{c.net_daily:7.2f}"
+        print(f"{row}  {c.market.question[:70]}")
     nets = sorted((c.net_daily for c in measured if c.net_daily > 0), reverse=True)
     best = sum(nets[: settings.capital.max_markets])
     print(
@@ -228,25 +231,62 @@ async def cmd_report(settings: Settings, args: argparse.Namespace) -> int:
 
 async def cmd_sim(settings: Settings, args: argparse.Namespace) -> int:
     from pmm import sim
-    from pmm.rewards import max_spread_to_price
+    from pmm.exchange import book_from_sdk
+    from pmm.models import MarketInfo
+    from pmm.rewards import adjusted_mid, competitor_scores, max_spread_to_price
 
     async with _public_client() as client:
         market = await client.get_market(slug=args.slug)
-        asset = market.outcomes.yes.token_id or market.outcomes.yes.position_id
-        max_spread = float(max_spread_to_price(market.rewards.rewards_max_spread))
+        yes = str(market.outcomes.yes.token_id or market.outcomes.yes.position_id)
+        no = str(market.outcomes.no.token_id or market.outcomes.no.position_id)
+        max_spread = max_spread_to_price(market.rewards.rewards_max_spread)
         if not max_spread:
             print("this market has no reward band")
             return 1
-        tick = float(market.trading.minimum_tick_size or Decimal("0.01"))
-        size = float(market.rewards.rewards_min_size or 20)
-        prices = await sim.price_series(client, str(asset), args.days)
-    if len(prices) < 60:
+        rate = sum((Decimal(r.rewards_daily_rate) for r in market.rewards.clob_rewards or ()), Decimal(0))
+        info = MarketInfo(
+            condition_id=str(market.condition_id),
+            question=market.question or args.slug,
+            yes_asset=yes,
+            no_asset=no,
+            reward_min_size=Decimal(market.rewards.rewards_min_size or 20),
+            reward_max_spread=max_spread,
+            daily_rate=rate,
+        )
+        book = book_from_sdk(await client.get_order_book(asset_id=yes))
+        mid = adjusted_mid(book, info.reward_min_size)
+        others = competitor_scores(book, info, mid) if mid is not None else (0.0, 0.0)
+        mids = sim.minute_grid(await sim.price_points(client, yes, args.days))
+        prints = await sim.trade_prints(client, info.condition_id, yes, args.days)
+    if len(mids) < 60:
         print("not enough price history")
         return 1
-    bands = [float(b) for b in args.bands.split(",")]
-    results = [sim.replay(prices, max_spread, tick, b, size, size * 3) for b in bands]
-    print(market.question)
-    print(sim.render(results, max_spread))
+    q, r = settings.quoting, settings.risk
+    results = [
+        sim.replay_trades(
+            mids,
+            prints,
+            max_spread=float(max_spread),
+            tick=float(book.tick),
+            min_size=float(info.reward_min_size),
+            min_order_size=float(book.min_order_size),
+            daily_rate=float(rate),
+            others_q=(others[0] + others[1]) / 2,
+            band_fraction=float(b),
+            size_multiplier=float(q.size_multiplier),
+            skew_ticks_per_clip=q.skew_ticks_per_clip,
+            max_skew_ticks=q.max_skew_ticks,
+            max_inventory_usd=float(q.max_inventory_usd),
+            budget=float(settings.capital.paper_cash) * (1 - settings.capital.reserve_fraction),
+            vol_move_limit=r.vol_move_limit,
+            cooldown_seconds=r.cooldown_seconds,
+            guard_move=r.guard_move,
+            max_one_day_change=settings.selection.max_one_day_change,
+        )
+        for b in args.bands.split(",")
+    ]
+    print(f"{info.question}  ({len(prints)} real trades, {len(mids) / 1440:.1f} days)")
+    print(sim.render_trades(results, float(max_spread)))
     return 0
 
 
@@ -256,7 +296,7 @@ COMMANDS = {
     "costs": (cmd_costs, "every cost, measured on real trades, and the break-even"),
     "run": (cmd_run, "run the bot (paper unless --live)"),
     "report": (cmd_report, "rewards, fills and markouts per market from the journal"),
-    "sim": (cmd_sim, "replay price history to compare quote distances"),
+    "sim": (cmd_sim, "replay real prices and trades to compare quote distances"),
     "setup-approvals": (cmd_setup_approvals, "one-time token approvals for trading"),
     "cancel-all": (cmd_cancel_all, "cancel every open order"),
     "merge": (cmd_merge, "turn YES+NO pairs back into cash"),

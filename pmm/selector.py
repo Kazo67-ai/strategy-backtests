@@ -40,8 +40,10 @@ class Candidate:
     share: float = 0.0
     expected_daily: float = 0.0
     competition: float = 0.0
-    expected_costs: float = 0.0  # $/day from pmm.costs: capital - rebates - trading P&L
+    expected_costs: float = 0.0  # other $/day costs on top of trading P&L (e.g. locked capital)
     reasons: list[str] = field(default_factory=list)
+    trading_daily: float | None = None  # replayed trading P&L $/day (negative = cost)
+    measured: bool = False  # False: no trade history, trading_daily is the prior
 
     @property
     def eligible(self) -> bool:
@@ -49,7 +51,7 @@ class Candidate:
 
     @property
     def net_daily(self) -> float:
-        return self.expected_daily - self.expected_costs
+        return self.expected_daily + (self.trading_daily or 0.0) - self.expected_costs
 
     @property
     def daily_return(self) -> float:
@@ -162,6 +164,9 @@ def evaluate(market: MarketInfo, book: Book, settings: Settings, deployable: Dec
     candidate.share = estimated_share(mine, others, float(mid))
     candidate.expected_daily = candidate.share * float(market.daily_rate)
 
+    width = (book.best_ask - book.best_bid) / market.reward_max_spread
+    if width > Decimal(str(settings.selection.max_book_width)):
+        candidate.reasons.append(f"book {width:.1f}x wider than the reward band")
     if candidate.capital > deployable:
         candidate.reasons.append(
             f"needs ${candidate.capital:.0f} for {quote_size(market, params)}-share quotes"
@@ -203,10 +208,15 @@ async def scan(
         order_by="rate_per_day", sort_direction="DESC", page_size=min(500, sel.scan_limit)
     )
     seen = 0
+    known: set[str] = set()
     async for reward_market in paginator.iter_items():
         seen += 1
         if seen > sel.scan_limit:
             break
+        # Cheap guard against the same market showing up on two pages.
+        if str(reward_market.condition_id) in known:
+            continue
+        known.add(str(reward_market.condition_id))
         market = market_from_reward(reward_market, now)
         if market is None:
             continue
@@ -233,30 +243,58 @@ async def scan(
             evaluated.append(Candidate(market, reasons=["no order book"]))
             continue
         evaluated.append(evaluate(market, book, settings, deployable))
-    await attach_costs(client, evaluated, settings)
+    try:
+        await measure_costs(client, [c for c in evaluated if c.eligible], settings)
+    except Exception as error:  # selection still works on reward estimates alone
+        log.warning("trade-tape cost measurement failed: %s", error)
     chosen = choose([c for c in evaluated if c.mid is not None], settings, deployable)
     return [await enrich(client, c) for c in chosen], evaluated
 
 
-async def attach_costs(client: Any, candidates: list[Candidate], settings: Settings) -> None:
-    """Replay the real trade tape for the best-looking candidates and net their costs."""
-    from pmm.costs import market_costs
+async def measure_costs(
+    client: Any, candidates: list[Candidate], settings: Settings, days: float = 7
+) -> None:
+    """Replay the last ``days`` of real trades against our quotes for the best candidates.
 
-    priced = sorted(
-        (c for c in candidates if c.eligible and c.mid is not None), key=lambda c: -c.expected_daily
-    )
-    params = settings.quoting.params()
-    for candidate in priced[: settings.costs.measure_markets]:
-        market = candidate.market
-        distance = max(
-            float(market.reward_max_spread) * params.band_fraction,
-            float(market.tick) * params.min_ticks_from_mid,
-        )
-        size = float(quote_size(market, params))
-        costs = await market_costs(client, candidate, distance, size, settings.costs.capital_rate)
-        candidate.expected_costs = costs.total
-        if candidate.net_daily <= 0:
-            candidate.reasons.append(f"costs ${costs.total:.2f}/day >= rewards")
+    Sets ``trading_daily`` (spread capture minus adverse selection, $/day) so ranking
+    uses net instead of gross reward. A market without trade history is unmeasured, not
+    free: it is charged ``unmeasured_cost_per_day``. A market whose measured cost eats
+    its reward is rejected.
+    """
+    from pmm.sim import minute_grid, price_points, replay_trades, trade_prints
+
+    sel, q, r = settings.selection, settings.quoting, settings.risk
+    ranked = sorted(candidates, key=lambda c: c.daily_return, reverse=True)[: sel.measure_limit]
+    for c in ranked:
+        m = c.market
+        mids = minute_grid(await price_points(client, m.yes_asset, days))
+        prints = await trade_prints(client, m.condition_id, m.yes_asset, days, limit=4000)
+        if len(mids) < 120 or not prints:
+            c.trading_daily, c.measured = -sel.unmeasured_cost_per_day, False
+        else:
+            res = replay_trades(
+                mids,
+                prints,
+                max_spread=float(m.reward_max_spread),
+                tick=float(m.tick),
+                min_size=float(m.reward_min_size),
+                min_order_size=float(m.min_order_size),
+                daily_rate=0.0,
+                others_q=c.competition,
+                band_fraction=q.band_fraction,
+                size_multiplier=float(q.size_multiplier),
+                skew_ticks_per_clip=q.skew_ticks_per_clip,
+                max_skew_ticks=q.max_skew_ticks,
+                max_inventory_usd=float(q.max_inventory_usd),
+                vol_move_limit=r.vol_move_limit,
+                cooldown_seconds=r.cooldown_seconds,
+                guard_move=r.guard_move,
+                max_one_day_change=sel.max_one_day_change,
+            )
+            c.trading_daily = res.trading_pnl / res.days if res.days > 0 else 0.0
+            c.measured = True
+        if c.net_daily <= 0:
+            c.reasons.append(f"trading cost ${-(c.trading_daily or 0):.2f}/day eats the reward")
 
 
 async def enrich(client: Any, candidate: Candidate) -> Candidate:

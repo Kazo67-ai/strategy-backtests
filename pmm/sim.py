@@ -9,7 +9,7 @@ ranking tool for ``band_fraction`` on one market, not a profit forecast.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -96,6 +96,7 @@ class TradeReplayResult:
     trading_pnl: float  # cash + inventory marked at the last mid, $
     fills: int
     markout_1h: float  # $ the mid moved for/against our fills one hour later
+    daily_net: list[float] = field(default_factory=list)  # reward + mark-to-market change per UTC day
 
     @property
     def net_per_day(self) -> float:
@@ -118,6 +119,12 @@ def replay_trades(
     max_skew_ticks: int = 3,
     max_inventory_usd: float = 30.0,
     budget: float = 88.0,
+    vol_move_limit: float = math.inf,
+    vol_window_minutes: int = 2,
+    cooldown_seconds: float = 600.0,
+    guard_move: float = math.inf,
+    max_one_day_change: float = math.inf,
+    fill_log: list | None = None,
 ) -> TradeReplayResult:
     """Minute-by-minute replay of the bot's quoting against real trade prints.
 
@@ -126,6 +133,13 @@ def replay_trades(
     exposure cap, budget) and are re-placed every minute; fills follow ``pmm.fills``.
     Rewards accrue each minute from our score share against a fixed competitor score
     ``others_q`` (estimated from a live book), so they are an estimate, not history.
+
+    Risk rules mirror the bot at one-minute resolution: a mid range of at least
+    ``vol_move_limit`` within ``vol_window_minutes`` pulls all quotes for
+    ``cooldown_seconds``; when the mid jumps by ``guard_move`` within a minute, quotes
+    are pulled from the first print that far from the mid in the jump's direction until
+    the next minute (the guard requotes on the next pass); a market whose mid moved more
+    than ``max_one_day_change`` over the last 24 hours only unwinds inventory.
     """
     from bisect import bisect_left
 
@@ -138,8 +152,25 @@ def replay_trades(
     fills = 0
     times = [t for t, _ in mids]
     j = 0
+    window: list[float] = []
+    cooldown_until = -math.inf
+    unwind_only = False
+    daily: list[float] = []
+    day = None
+    day_start_value = 0.0
     for k, (ts, mid) in enumerate(mids):
         end = mids[k + 1][0] if k + 1 < len(mids) else ts + 60
+        if day != int(ts // 86400):
+            value = cash + yes * mid + no * (1 - mid) + reward
+            if day is not None:
+                daily.append(value - day_start_value)
+            day, day_start_value = int(ts // 86400), value
+        window = [*window[-vol_window_minutes:], mid]
+        if max(window) - min(window) >= vol_move_limit:
+            cooldown_until = ts + cooldown_seconds
+            window = []
+        if k % 60 == 0 and k >= 1440:
+            unwind_only = abs(mid - mids[k - 1440][1]) > max_one_day_change
         net = yes - no
         skew = max(-max_skew_ticks, min(max_skew_ticks, round(net / size * skew_ticks_per_clip)))
         center = mid - tick * skew
@@ -150,27 +181,40 @@ def replay_trades(
         ask_orders: list[list] = []
         if no >= min_order_size:
             bid_orders.append(["sell_no", min(no, size)])
-        if (not bid_orders or bid_orders[0][1] < size) and not (net > 0 and exposure >= max_inventory_usd):
+        if (
+            (not bid_orders or bid_orders[0][1] < size)
+            and not (net > 0 and exposure >= max_inventory_usd)
+            and not unwind_only
+        ):
             bid_orders.append(["buy_yes", size])
         if yes >= min_order_size:
             ask_orders.append(["sell_yes", min(yes, size)])
-        if (not ask_orders or ask_orders[0][1] < size) and not (net < 0 and exposure >= max_inventory_usd):
+        if (
+            (not ask_orders or ask_orders[0][1] < size)
+            and not (net < 0 and exposure >= max_inventory_usd)
+            and not unwind_only
+        ):
             ask_orders.append(["buy_no", size])
         buys = [o for o in bid_orders if o[0] == "buy_yes"] + [o for o in ask_orders if o[0] == "buy_no"]
         cost = sum(o[1] * (bid if o[0] == "buy_yes" else 1 - ask) for o in buys)
         if bid >= ask or cost > budget:
             bid_orders = [o for o in bid_orders if o[0] != "buy_yes"] if bid < ask else []
             ask_orders = [o for o in ask_orders if o[0] != "buy_no"] if bid < ask else []
+        if ts < cooldown_until:
+            bid_orders, ask_orders = [], []
         q1 = sum(order_score(max_spread, mid - bid, s) for _, s in bid_orders if s >= min_size)
         q2 = sum(order_score(max_spread, ask - mid, s) for _, s in ask_orders if s >= min_size)
         mine = q_min(q1, q2, mid)
-        if mine > 0:
-            reward += mine / (mine + others_q) * daily_rate * (end - ts) / 86400
+        jump = mids[k + 1][1] - mid if k + 1 < len(mids) else 0.0
+        guard_armed = abs(jump) >= guard_move
+        alive_until = end
         while j < len(prints) and prints[j].ts < ts:
             j += 1
         while j < len(prints) and prints[j].ts < end:
             p = prints[j]
             j += 1
+            if alive_until < end:
+                continue
             for side, orders, price in (("bid", bid_orders, bid), ("ask", ask_orders, ask)):
                 if not reaches(p, side, price):
                     continue
@@ -196,7 +240,14 @@ def replay_trades(
                         cash -= (1 - ask) * take
                         no += take
                     later = mids[min(bisect_left(times, p.ts + 3600), len(mids) - 1)][1]
-                    markout += (later - price) * take if side == "bid" else (price - later) * take
+                    mark = (later - price) * take if side == "bid" else (price - later) * take
+                    markout += mark
+                    if fill_log is not None:
+                        fill_log.append((p.ts, side, price, take, mark))
+            if guard_armed and (p.yes_price - mid) * math.copysign(1, jump) >= guard_move:
+                alive_until = p.ts
+        if mine > 0:
+            reward += mine / (mine + others_q) * daily_rate * (alive_until - ts) / 86400
         pairs = min(yes, no)
         if pairs > 0:  # the bot merges YES+NO pairs back into cash
             yes -= pairs
@@ -204,6 +255,8 @@ def replay_trades(
             cash += pairs
     last = mids[-1][1] if mids else 0.5
     days = (mids[-1][0] - mids[0][0]) / 86400 if len(mids) > 1 else 0.0
+    if day is not None:
+        daily.append(cash + yes * last + no * (1 - last) + reward - day_start_value)
     return TradeReplayResult(
         band_fraction=band_fraction,
         size_multiplier=size_multiplier,
@@ -212,6 +265,7 @@ def replay_trades(
         trading_pnl=cash + yes * last + no * (1 - last),
         fills=fills,
         markout_1h=markout,
+        daily_net=daily,
     )
 
 
@@ -229,3 +283,54 @@ def minute_grid(history: list[tuple[float, float]]) -> list[tuple[float, float]]
         grid.append((t, price))
         t += 60
     return grid
+
+
+async def price_points(client: Any, asset_id: str, days: float) -> list[tuple[float, float]]:
+    end = datetime.now(UTC)
+    start = end - timedelta(days=min(days, MAX_WINDOW_DAYS))
+    points = client.list_price_history(asset_id=asset_id, start=start, end=end, bucket_seconds=60)
+    return [(p.timestamp.timestamp(), float(p.price)) async for p in points.iter_items()]
+
+
+async def trade_prints(
+    client: Any, condition_id: str, yes_asset: str, days: float, limit: int = 20_000
+) -> list:
+    """Real taker trades of a market over the last ``days``, as YES-terms prints, oldest first."""
+    from pmm.fills import print_from_trade
+
+    since = datetime.now(UTC) - timedelta(days=days)
+    prints = []
+    async for t in client.list_trades(
+        condition_id=condition_id, taker_only=True, page_size=1000
+    ).iter_items():
+        if t.timestamp < since or len(prints) >= limit:
+            break
+        prints.append(
+            print_from_trade(
+                asset_id=str(t.asset_id),
+                side=t.side,
+                price=float(t.price),
+                size=float(t.size),
+                ts=t.timestamp.timestamp(),
+                yes_asset=yes_asset,
+            )
+        )
+    return sorted(prints, key=lambda p: p.ts)
+
+
+def render_trades(results: list[TradeReplayResult], max_spread: float) -> str:
+    lines = [
+        f"reward band +/-{max_spread:.3f}; $ per day",
+        "band  size  fills/day  trading  est.reward     net  1h markout",
+    ]
+    for r in results:
+        d = r.days or 1e-9
+        lines.append(
+            f"{r.band_fraction:4.2f}  {r.size_multiplier:4.1f}  {r.fills / d:9.1f}  "
+            f"{r.trading_pnl / d:7.2f}  {r.reward / d:10.2f}  {r.net_per_day:6.2f}  {r.markout_1h / d:10.2f}"
+        )
+    lines.append(
+        "Fills come from real trade prints at or through our price (queue assumed first). "
+        "The reward column assumes today's competition all period: treat it as an upper bound."
+    )
+    return "\n".join(lines)

@@ -23,3 +23,49 @@ def test_live_run_needs_the_config_switch_too(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     assert cli.main(["run", "--live"]) == 2
     assert "live = true" in capsys.readouterr().out
+
+
+def test_sim_command_replays_real_style_data(monkeypatch, capsys):
+    from datetime import UTC, datetime, timedelta
+    from decimal import Decimal as D
+    from types import SimpleNamespace as NS
+
+    from tests.fakes import AsyncItems, sdk_book
+
+    now = datetime.now(UTC)
+    market = NS(
+        question="Will the test pass?",
+        condition_id="0x" + "ab" * 32,
+        outcomes=NS(yes=NS(token_id="111", position_id=None), no=NS(token_id="222", position_id=None)),
+        rewards=NS(
+            rewards_max_spread=4.0, rewards_min_size=D(20), clob_rewards=(NS(rewards_daily_rate=D(10)),)
+        ),
+    )
+    points = [NS(timestamp=now - timedelta(minutes=120 - i), price=D("0.50")) for i in range(120)]
+    trades = [
+        NS(asset_id="111", side="SELL", price=D("0.45"), size=D(20), timestamp=now - timedelta(minutes=30))
+    ]
+
+    class Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def get_market(self, *, slug):
+            return market
+
+        async def get_order_book(self, *, asset_id):
+            return sdk_book(asset_id, book())
+
+        def list_price_history(self, **_):
+            return AsyncItems(points)
+
+        def list_trades(self, **_):
+            return AsyncItems(trades)
+
+    monkeypatch.setattr(cli, "_public_client", Client)
+    assert cli.main(["sim", "test-market", "--days", "1", "--bands", "0.4,0.8"]) == 0
+    out = capsys.readouterr().out
+    assert "1 real trades" in out and "0.40" in out and "0.80" in out

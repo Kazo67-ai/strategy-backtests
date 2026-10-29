@@ -23,14 +23,18 @@ min_hours_to_end = 72             # resolution approaching = information arrivin
 min_mid = 0.10
 max_mid = 0.90
 max_one_day_change = 0.10         # skip markets that moved more than this in 24h
-scan_limit = 500
-book_limit = 60
+scan_limit = 3000                 # best net per $ was in $10-50/day pools, below the top 500
+book_limit = 150
 # Fast markets where professional latency wins. Remove an entry only with data.
-exclude_keywords = ["up or down", "bitcoin", "ethereum", "solana", "xrp", " vs. ", " vs ", "o/u", "spread:"]
+# "temperature": weather markets lost on real trades in research/weather.py.
+exclude_keywords = ["up or down", "bitcoin", "ethereum", "solana", "xrp", " vs. ", " vs ", "o/u", "spread:", "temperature"]
 # Specialise: only markets whose question contains one of these words.
 include_keywords = []
 pinned_condition_ids = []
 reselect_minutes = 60
+max_book_width = 3.0              # skip books whose spread exceeds this many reward bands
+measure_limit = 10                # replay 7 days of real trades for the best candidates
+unmeasured_cost_per_day = 0.25    # charged when a market has no trade history
 
 [risk]
 max_daily_loss_usd = 10     # mark-to-mid loss per UTC day that stops the bot

@@ -1,11 +1,9 @@
-import asyncio
 from datetime import UTC, datetime
 from decimal import Decimal as D
 from types import SimpleNamespace as NS
 
 import pytest
 
-from pmm.config import Settings
 from pmm.costs import (
     FixedCosts,
     MarketCosts,
@@ -15,8 +13,7 @@ from pmm.costs import (
     taker_fee_per_share,
     trades_from_sdk,
 )
-from pmm.selector import Candidate, attach_costs
-from tests.fakes import NO, YES, AsyncItems, market
+from tests.fakes import NO, YES, AsyncItems
 
 T0 = 1_793_000_000.0
 
@@ -93,27 +90,3 @@ class TapeClient:
 
     async def get_market(self, *, id):
         return NS(trading=NS(fee_schedule=None))
-
-
-def test_selector_hook_nets_costs_and_rejects_losers():
-    mids = [(T0 + 60 * i, 0.50) for i in range(60)] + [(T0 + 60 * i, 0.30) for i in range(60, 300)]
-    toxic = [
-        NS(
-            asset_id=YES,
-            price=D("0.45"),
-            size=D(100),
-            side="SELL",
-            timestamp=datetime.fromtimestamp(T0 + 60 * k, UTC),
-        )
-        for k in range(55, 60)
-    ]
-    good = Candidate(market(), mid=D("0.5"), capital=D("19.2"), expected_daily=3.0)
-    bad = Candidate(
-        market(condition_id="0x" + "cd" * 32), mid=D("0.5"), capital=D("19.2"), expected_daily=3.0
-    )
-    asyncio.run(attach_costs(TapeClient([], mids), [good], Settings()))
-    asyncio.run(attach_costs(TapeClient(toxic, mids), [bad], Settings()))
-    assert good.eligible and good.net_daily == pytest.approx(3.0 - 19.2 * 0.04 / 365)
-    assert bad.expected_costs > 3.0
-    assert not bad.eligible and "costs" in bad.reasons[0]
-    assert bad.daily_return < 0 < good.daily_return

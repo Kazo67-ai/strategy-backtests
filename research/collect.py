@@ -5,7 +5,7 @@ fits a ~$110 bankroll: the live YES book (competition estimate), up to 14 days o
 1-minute price history, and every taker trade in that window (both outcomes,
 converted to YES terms). Writes one JSON file per market to research/data/.
 
-    python research/collect.py --max-markets 60
+    python research/collect.py --per-source 12
 """
 
 from __future__ import annotations
@@ -40,12 +40,19 @@ def permissive_settings() -> Settings:
     return s
 
 
-async def reward_markets(client, now):
+SOURCES = (
+    ("rate_per_day", "DESC"),  # the biggest pools (what `pmm scan` sees)
+    ("volume_24hr", "DESC"),  # the most traded reward markets, any pool size
+    ("created_at", "DESC"),  # new markets: small pools, thin and wide books
+)
+
+
+async def reward_markets(client, now, order_by: str, direction: str, limit: int = 400, query=None):
     out = []
     async for rm in client.list_reward_markets(
-        order_by="rate_per_day", sort_direction="DESC", page_size=500
+        query=query, order_by=order_by, sort_direction=direction, page_size=500
     ).iter_items():
-        if len(out) >= 600:  # the full listing is very long; the top pools are enough
+        if len(out) >= limit:  # the full listing has 10,000+ markets
             break
         m = market_from_reward(rm, now)
         if m is None:
@@ -92,28 +99,35 @@ def market_type(rm, m) -> dict:
     }
 
 
-async def main(max_markets: int, max_min_size: float) -> None:
+async def main(per_source: int, max_min_size: float, query: str | None = None) -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     now = datetime.now(UTC)
     since = now - timedelta(days=DAYS)
     loose = permissive_settings()
     strict = Settings()
     async with AsyncPublicClient() as client:
-        markets = await reward_markets(client, now)
-        print(f"{len(markets)} reward markets with an active pool")
-        eligible = []
-        for rm, m, yes_price in markets:
-            if prefilter(m, yes_price, loose, now):
-                continue
-            if m.reward_min_size > Decimal(str(max_min_size)):
-                continue
-            eligible.append((rm, m, yes_price, not prefilter(m, yes_price, strict, now)))
-        print(f"{len(eligible)} pass keyword/price filters and fit the bankroll")
-        # Spread the sample across volume levels instead of taking only the biggest pools.
-        eligible.sort(key=lambda e: float(e[0].volume_24hr))
-        step = max(1, len(eligible) // max_markets)
-        sample = eligible[::step][:max_markets]
-        for i, (rm, m, yes_price, strict_ok) in enumerate(sample):
+        sample = []
+        taken = {p.stem for p in OUT.glob("*.json")}
+        sources = SOURCES if query is None else (("volume_24hr", "DESC"),)
+        for order_by, direction in sources:
+            markets = await reward_markets(client, now, order_by, direction, query=query)
+            eligible = []
+            for rm, m, yes_price in markets:
+                if m.condition_id in taken or prefilter(m, yes_price, loose, now):
+                    continue
+                if m.reward_min_size > Decimal(str(max_min_size)):
+                    continue
+                eligible.append((rm, m, yes_price, not prefilter(m, yes_price, strict, now), order_by))
+            # Spread each source's sample across volume levels.
+            eligible.sort(key=lambda e: float(e[0].volume_24hr))
+            step = max(1, len(eligible) // per_source)
+            picked = eligible[::step][:per_source]
+            if query is not None:
+                picked = [(*e[:4], f"query:{query}") for e in picked]
+            taken.update(e[1].condition_id for e in picked)
+            sample.extend(picked)
+            print(f"{order_by}: {len(markets)} listed, {len(eligible)} eligible, {len(picked)} sampled")
+        for i, (rm, m, yes_price, strict_ok, source) in enumerate(sample):
             path = OUT / f"{m.condition_id}.json"
             if path.exists():
                 continue
@@ -121,7 +135,14 @@ async def main(max_markets: int, max_min_size: float) -> None:
             book = book_from_sdk(await client.get_order_book(asset_id=m.yes_asset))
             history = await history_for(client, m.yes_asset, since, now)
             trades = await trades_for(client, m.condition_id, m.yes_asset, since)
+            try:
+                full = await client.get_market(id=m.market_id)
+                taker_delay = full.trading.seconds_delay or 0
+            except Exception:
+                taker_delay = None
             record = {
+                "source": source,
+                "taker_delay": taker_delay,
                 "condition_id": m.condition_id,
                 "question": m.question,
                 "yes_asset": m.yes_asset,
@@ -152,7 +173,8 @@ async def main(max_markets: int, max_min_size: float) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--max-markets", type=int, default=60)
+    parser.add_argument("--per-source", type=int, default=12)
     parser.add_argument("--max-min-size", type=float, default=90)
+    parser.add_argument("--query", help="only reward markets matching this text (e.g. temperature)")
     args = parser.parse_args()
-    asyncio.run(main(args.max_markets, args.max_min_size))
+    asyncio.run(main(args.per_source, args.max_min_size, args.query))

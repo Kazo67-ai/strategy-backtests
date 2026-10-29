@@ -1,0 +1,5 @@
+# Paper forward test on live Polymarket books with the tuned defaults.
+[runtime]
+refresh_seconds = 10
+journal_path = "research/logs/forward.sqlite"
+log_level = "INFO"

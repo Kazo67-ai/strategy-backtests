@@ -77,3 +77,56 @@ def test_trade_replay_fills_from_prints_and_marks_inventory():
         **common,
     )
     assert adverse.trading_pnl == pytest.approx(20 * (0.30 - 0.48))
+
+
+def test_trade_replay_risk_rules():
+    from pmm.fills import Print
+
+    common = dict(
+        max_spread=0.04,
+        tick=0.01,
+        min_size=20,
+        min_order_size=5,
+        daily_rate=10.0,
+        others_q=0.0,
+        band_fraction=0.5,
+    )
+    # a 5-cent move inside the 2-minute window starts a cooldown: no reward, no fills after it
+    jumpy = sim.minute_grid([(0.0, 0.50), (60.0, 0.55), (1200.0, 0.55)])
+    calm = sim.replay_trades(jumpy, [], **common)
+    cooled = sim.replay_trades(jumpy, [], vol_move_limit=0.03, cooldown_seconds=600, **common)
+    assert cooled.reward < calm.reward
+    assert cooled.reward == pytest.approx(calm.reward * 11 / 21)  # 10 of 21 minutes cooled
+    # the guard pulls quotes after the first print that far from the mid in the jump's direction
+    mids = sim.minute_grid([(0.0, 0.50), (60.0, 0.40), (300.0, 0.40)])
+    prints = [Print(10.0, 0.46, -1, 5), Print(20.0, 0.44, -1, 5), Print(30.0, 0.42, -1, 5)]
+    unguarded = sim.replay_trades(mids, prints, **common)
+    guarded = sim.replay_trades(mids, prints, guard_move=0.05, **common)
+    assert unguarded.fills == 3 and guarded.fills == 2
+    # after a 24h move beyond the limit the market only unwinds: no new buys, no fills
+    day = [(60.0 * i, 0.50) for i in range(1440)] + [(60.0 * (1440 + i), 0.70) for i in range(120)]
+    late = [Print(60.0 * 1500 + 1, 0.60, -1, 20)]
+    assert sim.replay_trades(day, late, **common).fills == 1
+    assert sim.replay_trades(day, late, max_one_day_change=0.10, **common).fills == 0
+
+
+def test_trade_replay_reports_daily_net():
+    from pmm.fills import Print
+
+    mids = sim.minute_grid([(0.0, 0.50), (2 * 86400.0, 0.50)])
+    prints = [Print(86400.0 + 30, 0.40, -1, 20)]  # filled at 0.48 on day 2, marked at 0.50
+    res = sim.replay_trades(
+        mids,
+        prints,
+        max_spread=0.04,
+        tick=0.01,
+        min_size=20,
+        min_order_size=5,
+        daily_rate=0.0,
+        others_q=0.0,
+        band_fraction=0.5,
+    )
+    assert len(res.daily_net) == 3  # two whole days plus the final minute
+    assert res.daily_net[0] == pytest.approx(0.0)
+    assert res.daily_net[1] == pytest.approx(20 * (0.50 - 0.48))
+    assert sum(res.daily_net) == pytest.approx(res.reward + res.trading_pnl)

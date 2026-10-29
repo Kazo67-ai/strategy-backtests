@@ -23,6 +23,9 @@ DEFAULT_EXCLUDES = [
     " vs ",
     "o/u",
     "spread:",
+    # Weather: real prints lose -0.28 $/market-day over 28 markets, fills cluster in the
+    # local daytime when temperatures are observed (research/weather.py).
+    "temperature",
 ]
 
 
@@ -62,12 +65,15 @@ class SelectionSettings:
     min_mid: float = 0.10
     max_mid: float = 0.90
     max_one_day_change: float = 0.10
-    scan_limit: int = 500
-    book_limit: int = 60
+    scan_limit: int = 3000  # the best $ per $ locked sat in $10-50/day pools, below the top 500
+    book_limit: int = 150
     exclude_keywords: list[str] = field(default_factory=lambda: list(DEFAULT_EXCLUDES))
     include_keywords: list[str] = field(default_factory=list)  # set to specialise
     pinned_condition_ids: list[str] = field(default_factory=list)  # always trade these
     reselect_minutes: float = 60
+    max_book_width: float = 3.0  # skip books whose spread exceeds this many reward bands
+    measure_limit: int = 10  # best candidates whose last 7 days of trades are replayed
+    unmeasured_cost_per_day: float = 0.25  # charged when a market has no trade history
 
 
 @dataclass
