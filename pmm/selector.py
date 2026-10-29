@@ -40,6 +40,7 @@ class Candidate:
     share: float = 0.0
     expected_daily: float = 0.0
     competition: float = 0.0
+    expected_costs: float = 0.0  # $/day from pmm.costs: capital - rebates - trading P&L
     reasons: list[str] = field(default_factory=list)
 
     @property
@@ -47,8 +48,12 @@ class Candidate:
         return not self.reasons
 
     @property
+    def net_daily(self) -> float:
+        return self.expected_daily - self.expected_costs
+
+    @property
     def daily_return(self) -> float:
-        return self.expected_daily / float(self.capital) if self.capital else 0.0
+        return self.net_daily / float(self.capital) if self.capital else 0.0
 
 
 def _active_rate(configs: Any, now: datetime) -> Decimal:
@@ -228,8 +233,30 @@ async def scan(
             evaluated.append(Candidate(market, reasons=["no order book"]))
             continue
         evaluated.append(evaluate(market, book, settings, deployable))
+    await attach_costs(client, evaluated, settings)
     chosen = choose([c for c in evaluated if c.mid is not None], settings, deployable)
     return [await enrich(client, c) for c in chosen], evaluated
+
+
+async def attach_costs(client: Any, candidates: list[Candidate], settings: Settings) -> None:
+    """Replay the real trade tape for the best-looking candidates and net their costs."""
+    from pmm.costs import market_costs
+
+    priced = sorted(
+        (c for c in candidates if c.eligible and c.mid is not None), key=lambda c: -c.expected_daily
+    )
+    params = settings.quoting.params()
+    for candidate in priced[: settings.costs.measure_markets]:
+        market = candidate.market
+        distance = max(
+            float(market.reward_max_spread) * params.band_fraction,
+            float(market.tick) * params.min_ticks_from_mid,
+        )
+        size = float(quote_size(market, params))
+        costs = await market_costs(client, candidate, distance, size, settings.costs.capital_rate)
+        candidate.expected_costs = costs.total
+        if candidate.net_daily <= 0:
+            candidate.reasons.append(f"costs ${costs.total:.2f}/day >= rewards")
 
 
 async def enrich(client: Any, candidate: Candidate) -> Candidate:

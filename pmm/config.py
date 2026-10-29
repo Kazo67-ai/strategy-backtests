@@ -100,6 +100,24 @@ class RuntimeSettings:
 
 
 @dataclass
+class CostSettings:
+    measure_markets: int = 12  # top candidates whose real trade tape is replayed per scan
+    capital_rate: float = 0.04  # opportunity cost of locked cash, per year
+    deposit_usd: float = 1.0  # assumption: bank -> exchange -> USDC on Polygon
+    withdraw_usd: float = 1.0  # assumption
+    fx_spread: float = 0.005  # assumption: EUR<->USD round trip
+    infra_usd_month: float = 0.0  # own hardware; ~5 for a small server
+    horizon_days: float = 90.0
+
+    def fixed(self):
+        from pmm.costs import FixedCosts
+
+        return FixedCosts(
+            self.deposit_usd, self.withdraw_usd, self.fx_spread, self.infra_usd_month, self.horizon_days
+        )
+
+
+@dataclass
 class Secrets:
     private_key: str | None = None
     wallet: str | None = None
@@ -123,6 +141,7 @@ class Settings:
     selection: SelectionSettings = field(default_factory=SelectionSettings)
     risk: RiskSettings = field(default_factory=RiskSettings)
     runtime: RuntimeSettings = field(default_factory=RuntimeSettings)
+    costs: CostSettings = field(default_factory=CostSettings)
     secrets: Secrets = field(default_factory=Secrets)
 
 
@@ -179,6 +198,7 @@ def load_settings(path: Path | None = None, env_file: Path | None = Path(".env")
         "selection": SelectionSettings,
         "risk": RiskSettings,
         "runtime": RuntimeSettings,
+        "costs": CostSettings,
     }
     unknown = set(data) - set(sections)
     if unknown:

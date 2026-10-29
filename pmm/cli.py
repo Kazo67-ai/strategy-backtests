@@ -96,6 +96,36 @@ async def cmd_scan(settings: Settings, args: argparse.Namespace) -> int:
     return 0
 
 
+async def cmd_costs(settings: Settings, args: argparse.Namespace) -> int:
+    from pmm.selector import scan
+
+    cash = Decimal(str(args.cash)) if args.cash else settings.capital.paper_cash
+    fixed = settings.costs.fixed()
+    fixed_day = fixed.per_day(float(cash))
+    print(f"Bankroll ${cash:.0f}. Fixed costs (assumptions, set under [costs]):")
+    print(
+        f"  deposit ${fixed.deposit_usd:.2f} + withdrawal ${fixed.withdraw_usd:.2f}"
+        f" + FX {fixed.fx_spread:.1%} over {fixed.horizon_days:.0f} days"
+        f" + hosting ${fixed.infra_usd_month:.2f}/month = ${fixed_day:.3f}/day"
+    )
+    print("  trading fees: $0 (post-only maker orders); merges/approvals: $0 (gasless relayer)")
+    print(f"  capital lock: {settings.costs.capital_rate:.0%}/year on cash in orders")
+    async with _public_client() as client:
+        _, evaluated = await scan(client, settings, cash)
+    measured = sorted((c for c in evaluated if c.expected_costs), key=lambda c: -c.net_daily)
+    print(f"\n{'reward':>7} {'costs':>7} {'net':>7}  market")
+    print("(costs = locked capital - maker rebate - trading P&L replayed on the real trade tape)")
+    for c in measured[: args.top]:
+        print(f"{c.expected_daily:7.2f} {c.expected_costs:7.2f} {c.net_daily:7.2f}  {c.market.question[:70]}")
+    nets = sorted((c.net_daily for c in measured if c.net_daily > 0), reverse=True)
+    best = sum(nets[: settings.capital.max_markets])
+    print(
+        f"\nBreak-even: markets must net ${fixed_day:.2f}/day in total. "
+        f"Best {settings.capital.max_markets} measured markets net ${best:.2f}/day before fixed costs."
+    )
+    return 0
+
+
 async def cmd_run(settings: Settings, args: argparse.Namespace) -> int:
     from pmm.bot import Bot
     from pmm.exchange import LiveExchange, PaperExchange
@@ -223,6 +253,7 @@ async def cmd_sim(settings: Settings, args: argparse.Namespace) -> int:
 COMMANDS = {
     "check": (cmd_check, "check location, wallet, balance and approvals"),
     "scan": (cmd_scan, "rank reward markets for your bankroll"),
+    "costs": (cmd_costs, "every cost, measured on real trades, and the break-even"),
     "run": (cmd_run, "run the bot (paper unless --live)"),
     "report": (cmd_report, "rewards, fills and markouts per market from the journal"),
     "sim": (cmd_sim, "replay price history to compare quote distances"),
@@ -238,7 +269,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     for name, (_, help_text) in COMMANDS.items():
         p = sub.add_parser(name, help=help_text)
-        if name == "scan":
+        if name in ("scan", "costs"):
             p.add_argument("--cash", type=float, help="bankroll to size for (default paper_cash)")
             p.add_argument("--top", type=int, default=25)
         if name == "run":
