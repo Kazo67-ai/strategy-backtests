@@ -173,7 +173,7 @@ class Bot:
             market = _with_book(market, book)
             exit_only = cid in self.exiting or inventory_full
             desired = build_quotes(
-                market, book, inventories[cid], self.params, per_market, exit_only=exit_only
+                market, book, inventories[cid], self._params_for(market), per_market, exit_only=exit_only
             )
             cancel_ids, to_place = reconcile(desired, mine, book.tick, self.s.quoting.requote_ticks)
             await self.ex.cancel(cancel_ids)
@@ -205,6 +205,13 @@ class Bot:
             self.halted = True
             await self.ex.cancel_all()
         self.journal.commit()
+
+    def _params_for(self, market: MarketInfo) -> Any:
+        """New pools are unmeasured: hold less inventory in them."""
+        if not market.snipe:
+            return self.params
+        cap = min(self.params.max_inventory_usd, self.s.selection.snipe_max_inventory_usd)
+        return dataclasses.replace(self.params, max_inventory_usd=cap)
 
     def _record_fills(self, market: MarketInfo, inv: Inventory, mid: Decimal | None, ts: float) -> None:
         """Infer fills from balance changes, priced at the order that must have filled.
@@ -394,7 +401,13 @@ class Bot:
                 if self.risk.stop_requested():
                     log.info("STOP file found, shutting down")
                     break
-                if self.clock() - self._last_select >= self.s.selection.reselect_minutes * 60:
+                sel = self.s.selection
+                every = (
+                    min(sel.reselect_minutes, sel.snipe_reselect_minutes)
+                    if sel.snipe_enabled
+                    else sel.reselect_minutes
+                )
+                if self.clock() - self._last_select >= every * 60:
                     await self.select_markets()
                 try:
                     await self.step()

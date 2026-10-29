@@ -1,5 +1,5 @@
 import asyncio
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal as D
 
 from pmm.config import Settings as _Settings
@@ -113,3 +113,47 @@ def test_payout_minimum_applies_to_the_days_total():
     assert choose([cand("a", 0.4), cand("b", 0.4)], s, D(88)) == []
     picked = choose([cand("a", 0.4), cand("b", 0.4), cand("c", 0.3)], s, D(88))
     assert [c.market.condition_id for c in picked] == ["a", "b", "c"]
+
+
+def test_new_pools_are_marked_and_keep_their_wide_books():
+    from dataclasses import replace
+
+    now = datetime.now(UTC)
+    rm = reward_market()
+    rm.created_at = now - timedelta(hours=2)
+    m = market_from_reward(rm, now)
+    assert 1.9 < m.pool_age_hours < 2.1
+    wide = book(bids=(("0.40", 30),), asks=(("0.60", 30),))  # 5x the 4c band
+    s = Settings()
+    assert any("wider" in r for r in evaluate(market(), wide, s, D(100)).reasons)
+    assert not any("wider" in r for r in evaluate(replace(market(), snipe=True), wide, s, D(100)).reasons)
+
+
+def test_choose_reserves_a_capped_number_of_snipe_slots():
+    from dataclasses import replace
+
+    s = Settings()
+    s.capital.max_markets = 4
+    s.selection.snipe_max_markets = 1
+
+    def cand(cid, daily, snipe=False):
+        m = replace(market(condition_id=cid), snipe=snipe)
+        return Candidate(m, capital=D(18), expected_daily=daily, mid=D("0.5"))
+
+    picked = choose([cand("a", 3.0), cand("n1", 0.5, True), cand("n2", 0.4, True), cand("b", 2.0)], s, D(88))
+    assert [c.market.condition_id for c in picked] == ["n1", "a", "b"]
+
+
+def test_scan_also_looks_at_the_newest_pools():
+    now = datetime.now(UTC)
+    fresh = reward_market(condition_id="0x" + "ee" * 32, question="Brand new pool?", yes="77", no="78")
+    fresh.created_at = now - timedelta(hours=1)
+    client = FakeClient(
+        {
+            YES: book(bids=(("0.49", 30),), asks=(("0.51", 30),)),
+            "77": book(bids=(("0.40", 30),), asks=(("0.60", 30),)),
+        },
+        [reward_market(), fresh],
+    )
+    chosen, _ = asyncio.run(scan(client, Settings(), D(110)))
+    assert chosen[0].market.snipe and chosen[0].market.yes_asset == "77"

@@ -210,3 +210,12 @@ def test_a_market_whose_balance_lookup_fails_is_skipped(setup):
     exchange.inventory = inventory
     run(bot.step())
     assert len(run(exchange.open_orders())) == 2
+
+
+def test_snipe_markets_hold_less_inventory(setup):
+    from dataclasses import replace
+
+    bot, client, exchange, journal, clock = setup
+    bot.s.selection.snipe_max_inventory_usd = D(10)
+    assert bot._params_for(market()).max_inventory_usd == bot.params.max_inventory_usd
+    assert bot._params_for(replace(market(), snipe=True)).max_inventory_usd == D(10)

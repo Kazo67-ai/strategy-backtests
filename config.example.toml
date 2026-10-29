@@ -35,6 +35,14 @@ include_keywords = []
 pinned_condition_ids = []
 reselect_minutes = 60
 max_book_width = 3.0              # skip books whose spread exceeds this many reward bands
+# New-pool sniping: quote pools in their first hours, before competition arrives.
+# Their trading losses are unmeasured, so slots and inventory are small.
+snipe_enabled = true
+snipe_max_age_hours = 6.0
+snipe_max_markets = 1
+snipe_scan = 200                  # newest pools checked per scan
+snipe_reselect_minutes = 10       # how often to look for new pools
+snipe_max_inventory_usd = 10
 measure_limit = 10                # replay 7 days of real trades for the best candidates
 unmeasured_cost_per_day = 0.25    # charged when a market has no trade history
 

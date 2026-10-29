@@ -78,6 +78,15 @@ class SelectionSettings:
     pinned_condition_ids: list[str] = field(default_factory=list)  # always trade these
     reselect_minutes: float = 60
     max_book_width: float = 3.0  # skip books whose spread exceeds this many reward bands
+    # New-pool sniping: a pool's first hours are the least contested (71% of pools under
+    # 6 h old offered a >= 30% share vs 11% at 6-24 h), but nobody has measured their
+    # trading losses yet, so these slots are small and capped.
+    snipe_enabled: bool = True
+    snipe_max_age_hours: float = 6.0
+    snipe_max_markets: int = 1
+    snipe_scan: int = 200  # newest pools checked per scan, on top of the largest ones
+    snipe_reselect_minutes: float = 10
+    snipe_max_inventory_usd: Decimal = Decimal(10)
     measure_limit: int = 10  # best candidates whose last 7 days of trades are replayed
     unmeasured_cost_per_day: float = 0.25  # charged when a market has no trade history
 

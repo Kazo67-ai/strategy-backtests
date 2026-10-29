@@ -76,6 +76,11 @@ def market_from_reward(reward_market: Any, now: datetime) -> MarketInfo | None:
     rate = _active_rate(reward_market.rewards_config, now)
     if rate <= 0:
         return None
+    starts = [c.start_date for c in reward_market.rewards_config if c.start_date <= now]
+    created = getattr(reward_market, "created_at", None)
+    if created is not None:
+        starts.append(created)
+    pool_age = (now - max(starts)).total_seconds() / 3600 if starts else None
     return MarketInfo(
         condition_id=str(reward_market.condition_id),
         question=reward_market.question,
@@ -89,6 +94,7 @@ def market_from_reward(reward_market: Any, now: datetime) -> MarketInfo | None:
         slug=reward_market.market_slug,
         one_day_change=Decimal(reward_market.one_day_price_change),
         volume_24h=Decimal(reward_market.volume_24hr),
+        pool_age_hours=pool_age,
     )
 
 
@@ -165,7 +171,8 @@ def evaluate(market: MarketInfo, book: Book, settings: Settings, deployable: Dec
     candidate.expected_daily = candidate.share * float(market.daily_rate)
 
     width = (book.best_ask - book.best_bid) / market.reward_max_spread
-    if width > Decimal(str(settings.selection.max_book_width)):
+    # A new pool's book is wide because nobody has arrived yet; that is the opportunity.
+    if not market.snipe and width > Decimal(str(settings.selection.max_book_width)):
         candidate.reasons.append(f"book {width:.1f}x wider than the reward band")
     if candidate.capital > deployable:
         candidate.reasons.append(
@@ -186,13 +193,18 @@ def choose(candidates: list[Candidate], settings: Settings, deployable: Decimal)
     pinned = set(settings.selection.pinned_condition_ids)
     ranked = sorted(
         (c for c in candidates if c.eligible or c.market.condition_id in pinned),
-        key=lambda c: (c.market.condition_id not in pinned, -c.daily_return),
+        key=lambda c: (c.market.condition_id not in pinned, not c.market.snipe, -c.daily_return),
     )
     chosen: list[Candidate] = []
     remaining = deployable
+    snipes = 0
     for candidate in ranked:
         if len(chosen) >= settings.capital.max_markets:
             break
+        if candidate.market.snipe:
+            if snipes >= settings.selection.snipe_max_markets:
+                continue
+            snipes += 1
         if candidate.capital <= remaining:
             chosen.append(candidate)
             remaining -= candidate.capital
@@ -216,21 +228,37 @@ async def scan(
     paginator = client.list_reward_markets(
         order_by="rate_per_day", sort_direction="DESC", page_size=min(500, sel.scan_limit)
     )
-    seen = 0
     known: set[str] = set()
-    async for reward_market in paginator.iter_items():
-        seen += 1
-        if seen > sel.scan_limit:
-            break
-        # Cheap guard against the same market showing up on two pages.
-        if str(reward_market.condition_id) in known:
-            continue
-        known.add(str(reward_market.condition_id))
-        market = market_from_reward(reward_market, now)
-        if market is None:
-            continue
-        yes_price = next((t.price for t in reward_market.tokens if str(t.asset_id) == market.yes_asset), None)
-        pre.append((market, prefilter(market, yes_price, settings, now)))
+
+    async def collect(listing: Any, limit: int) -> None:
+        seen = 0
+        async for reward_market in listing.iter_items():
+            seen += 1
+            if seen > limit:
+                break
+            # Cheap guard against the same market showing up on two pages or listings.
+            if str(reward_market.condition_id) in known:
+                continue
+            known.add(str(reward_market.condition_id))
+            market = market_from_reward(reward_market, now)
+            if market is None:
+                continue
+            age = market.pool_age_hours
+            if sel.snipe_enabled and age is not None and age <= sel.snipe_max_age_hours:
+                market = dataclasses.replace(market, snipe=True)
+            yes_price = next(
+                (t.price for t in reward_market.tokens if str(t.asset_id) == market.yes_asset), None
+            )
+            pre.append((market, prefilter(market, yes_price, settings, now)))
+
+    await collect(paginator, sel.scan_limit)
+    if sel.snipe_enabled:
+        # Small new pools sort far below the largest ones; look at the newest directly.
+        for order_by in ("created_at", "start_date"):
+            newest = client.list_reward_markets(
+                order_by=order_by, sort_direction="DESC", page_size=min(500, sel.snipe_scan)
+            )
+            await collect(newest, sel.snipe_scan)
 
     # A two-sided quote locks about $1 per share, so cheap-to-quote, well-paid pools first.
     passing = [m for m, reasons in pre if not reasons]
@@ -238,6 +266,7 @@ async def scan(
     passing.sort(
         key=lambda m: (
             m.condition_id in pinned,
+            m.snipe,
             m.daily_rate / max(m.reward_min_size, Decimal(1)),
         ),
         reverse=True,

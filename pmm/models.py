@@ -77,6 +77,8 @@ class MarketInfo:
     fee_rate: Decimal = ZERO
     rebate_rate: Decimal = ZERO
     holding_rewards: bool = False
+    pool_age_hours: float | None = None  # hours since the market or its reward pool started
+    snipe: bool = False  # a new pool we may quote before competition arrives
 
 
 @dataclass(frozen=True)

@@ -83,6 +83,8 @@ async def cmd_scan(settings: Settings, args: argparse.Namespace) -> int:
     for c in priced[: args.top]:
         m = c.market
         note = "; ".join(c.reasons) or "OK"
+        if m.snipe:
+            note = f"NEW POOL {m.pool_age_hours:.1f}h; {note}"
         print(
             f"{float(m.daily_rate):8.2f} {float(m.reward_min_size):5.0f} {float(m.reward_max_spread):5.3f} "
             f"{float(c.mid or 0):5.2f} {float(c.capital):6.2f} {c.expected_daily:7.2f} "
