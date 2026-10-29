@@ -55,6 +55,9 @@ class QuotingSettings:
     max_skew_ticks: int = 3
     max_inventory_usd: Decimal = Decimal(30)
     requote_ticks: int = 1
+    # Distances tried per market on its real trade tape; the best net wins. Closer than
+    # band_fraction is only allowed with enough history (selection.tight_band_min_*).
+    band_choices: list[float] = field(default_factory=lambda: [0.4, 0.6])
 
     def params(self) -> QuoteParams:
         return QuoteParams(
@@ -85,6 +88,8 @@ class SelectionSettings:
     # New-pool sniping: a pool's first hours are the least contested (71% of pools under
     # 6 h old offered a >= 30% share vs 11% at 6-24 h), but nobody has measured their
     # trading losses yet, so these slots are small and capped.
+    tight_band_min_prints: int = 50  # trades needed before quoting closer than band_fraction
+    tight_band_min_days: float = 5
     snipe_enabled: bool = True
     snipe_max_age_hours: float = 6.0
     snipe_max_markets: int = 1

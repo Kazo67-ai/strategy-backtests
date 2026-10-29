@@ -20,6 +20,7 @@ from pmm.exchange import fetch_books
 from pmm.models import Book, Inventory, MarketInfo
 from pmm.quoting import build_quotes, quote_size
 from pmm.rewards import (
+    MAX_PLANNING_SHARE,
     adjusted_mid,
     competitor_scores,
     estimated_share,
@@ -316,7 +317,14 @@ async def measure_costs(
         prints = await trade_prints(client, m.condition_id, m.yes_asset, days, limit=4000)
         if len(mids) < 120 or not prints:
             c.trading_daily, c.measured = -sel.unmeasured_cost_per_day, False
-        else:
+            if c.net_daily <= 0:
+                c.reasons.append(f"trading cost ${-(c.trading_daily or 0):.2f}/day eats the reward")
+            continue
+        span_days = (prints[-1].ts - prints[0].ts) / 86400 if len(prints) > 1 else 0.0
+        enough = len(prints) >= sel.tight_band_min_prints and span_days >= sel.tight_band_min_days
+        bands = sorted({q.band_fraction, *(b for b in q.band_choices if enough or b >= q.band_fraction)})
+        best: tuple[float, float, float, float] | None = None  # net, band, reward, trading
+        for band in bands:
             res = replay_trades(
                 mids,
                 prints,
@@ -326,7 +334,7 @@ async def measure_costs(
                 min_order_size=float(m.min_order_size),
                 daily_rate=0.0,
                 others_q=c.competition,
-                band_fraction=q.band_fraction,
+                band_fraction=band,
                 size_multiplier=float(q.size_multiplier),
                 skew_ticks_per_clip=q.skew_ticks_per_clip,
                 max_skew_ticks=q.max_skew_ticks,
@@ -336,10 +344,32 @@ async def measure_costs(
                 guard_move=r.guard_move,
                 max_one_day_change=sel.max_one_day_change,
             )
-            c.trading_daily = res.trading_pnl / res.days if res.days > 0 else 0.0
-            c.measured = True
+            trading = res.trading_pnl / res.days if res.days > 0 else 0.0
+            share = rescale_share(c.share, q.band_fraction, band)
+            reward = share * float(m.daily_rate)
+            if best is None or reward + trading > best[0]:
+                best = (reward + trading, band, reward, trading)
+        assert best is not None
+        _, band, reward, trading = best
+        if band != q.band_fraction:
+            c.market = dataclasses.replace(m, band_fraction=band)
+            c.share, c.expected_daily = reward / float(m.daily_rate) if m.daily_rate else 0.0, reward
+        c.trading_daily, c.measured = trading, True
         if c.net_daily <= 0:
             c.reasons.append(f"trading cost ${-(c.trading_daily or 0):.2f}/day eats the reward")
+
+
+def rescale_share(share: float, from_band: float, to_band: float) -> float:
+    """Our pool share if we quoted at ``to_band`` instead of ``from_band``.
+
+    Our score scales with (1 - band)^2; everyone else's stays put. An uncontested share
+    (at the planning cap) stays at the cap.
+    """
+    if share <= 0 or share >= MAX_PLANNING_SHARE:
+        return share
+    ratio = ((1 - to_band) / (1 - from_band)) ** 2
+    others = 1 / share - 1  # in units of our score at from_band
+    return min(MAX_PLANNING_SHARE, ratio / (ratio + others))
 
 
 async def enrich(client: Any, candidate: Candidate) -> Candidate:

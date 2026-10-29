@@ -219,3 +219,10 @@ def test_snipe_markets_hold_less_inventory(setup):
     bot.s.selection.snipe_max_inventory_usd = D(10)
     assert bot._params_for(market()).max_inventory_usd == bot.params.max_inventory_usd
     assert bot._params_for(replace(market(), snipe=True)).max_inventory_usd == D(10)
+
+
+def test_per_market_band_is_used_for_quoting(setup):
+    from dataclasses import replace
+
+    bot, client, exchange, journal, clock = setup
+    assert bot._params_for(replace(market(), band_fraction=0.4)).band_fraction == 0.4

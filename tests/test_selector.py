@@ -2,6 +2,8 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal as D
 
+import pytest
+
 from pmm.config import Settings as _Settings
 from pmm.selector import Candidate, choose, evaluate, market_from_reward, prefilter, scan
 from tests.fakes import NO, YES, FakeClient, book, market, reward_market
@@ -157,3 +159,12 @@ def test_scan_also_looks_at_the_newest_pools():
     )
     chosen, _ = asyncio.run(scan(client, Settings(), D(110)))
     assert chosen[0].market.snipe and chosen[0].market.yes_asset == "77"
+
+
+def test_rescale_share_for_a_closer_band():
+    from pmm.selector import rescale_share
+
+    # contested: 10% at 0.6 -> our score x2.25 at 0.4 -> 0.2 share
+    assert rescale_share(0.10, 0.6, 0.4) == pytest.approx(2.25 / (2.25 + 9))
+    assert rescale_share(0.5, 0.6, 0.4) == 0.5  # uncontested stays at the cap
+    assert rescale_share(0.0, 0.6, 0.4) == 0.0

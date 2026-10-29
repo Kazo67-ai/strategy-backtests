@@ -143,7 +143,7 @@ ranking tool, not a forecast: no queue and no real book.
 
 | Setting | Trade-off | Start | How to tune it |
 |---|---|---|---|
-| `quoting.band_fraction` | Closer to mid = more reward score **and** more (often toxic) fills | 0.6 (from real data) | `pmm sim` per market, then the 1 h markouts in `pmm report`. Raise until markouts stop eating rewards |
+| `quoting.band_fraction` / `band_choices` | Closer to mid = more reward score **and** more (often toxic) fills | 0.6, or 0.4 per market where 7 days of real trades (≥ 50 prints over ≥ 5 days) show it nets more (research/OPTIMIZATIONS.md: net $8.2 → $18.4/day summed over 30 markets) | `pmm sim` per market, then the 1 h markouts in `pmm report`. Raise until markouts stop eating rewards |
 | `quoting.size_multiplier` | Bigger = more score, more capital locked, bigger bad fills | 1.0 | Raise only when cash allows and markouts are positive |
 | `capital.max_markets` | Diversification vs thinner slices | 4 | Four min-size-20 quotes fit $88. Only the day's total has to reach $1 |
 | `selection.max_book_width` | Skip books much wider than the reward band | 3.0 | Wider books traded 7× worse on real data |
@@ -183,6 +183,8 @@ ranking tool, not a forecast: no queue and no real book.
 | O14 | Date-specific news markets ("… on Oct 30?") | The paper run picked them after the AI-release excludes | Add an exclude or a "resolves within days on a single event" rule |
 | O15 | The 50% planning cap for uncontested pools | Our assumption; the docs name no per-maker cap | Calibrate against the first real payouts |
 | O16 | Time-of-day competition | Nights and weekends may pay more | Run a 48 h in-band competition sampler (outlined in MAKER_PLAYBOOK.md) |
+| O17 | When new pools appear | 79% of the last week's 819 new pools were created on Tue/Wed, mostly at 04:00 and 21:00-23:00 UTC | Rescan every 5 min inside those windows; recurring weekly series pay a median ~$0.80/day |
+| O18 | Noisy reward estimates | Single-scan spikes up to x7 cause needless market switches | Use the median of the last 3 scans and a 30% margin before switching (research/OPTIMIZATIONS.md) |
 
 ### 4.3 When to scale, and when to stop
 

@@ -207,11 +207,14 @@ class Bot:
         self.journal.commit()
 
     def _params_for(self, market: MarketInfo) -> Any:
-        """New pools are unmeasured: hold less inventory in them."""
-        if not market.snipe:
-            return self.params
-        cap = min(self.params.max_inventory_usd, self.s.selection.snipe_max_inventory_usd)
-        return dataclasses.replace(self.params, max_inventory_usd=cap)
+        """Per-market distance from the trade tape; less inventory in unmeasured new pools."""
+        params = self.params
+        if market.band_fraction is not None:
+            params = dataclasses.replace(params, band_fraction=market.band_fraction)
+        if market.snipe:
+            cap = min(params.max_inventory_usd, self.s.selection.snipe_max_inventory_usd)
+            params = dataclasses.replace(params, max_inventory_usd=cap)
+        return params
 
     def _record_fills(self, market: MarketInfo, inv: Inventory, mid: Decimal | None, ts: float) -> None:
         """Infer fills from balance changes, priced at the order that must have filled.
