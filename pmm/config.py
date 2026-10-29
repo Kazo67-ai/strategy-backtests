@@ -26,6 +26,11 @@ DEFAULT_EXCLUDES = [
     # Weather: real prints lose -0.28 $/market-day over 28 markets, fills cluster in the
     # local daytime when temperatures are observed (research/weather.py).
     "temperature",
+    # Release-date and leaderboard-debut markets (mostly AI models): insiders trade them,
+    # real prints lost $37-280/day, and they fill the new $200/day pools (BEST_MARKETS.md).
+    " released by ",
+    " released on ",
+    " debut ",
 ]
 
 
@@ -33,7 +38,7 @@ DEFAULT_EXCLUDES = [
 class CapitalSettings:
     paper_cash: Decimal = Decimal(110)  # starting cash for paper trading
     reserve_fraction: float = 0.2  # cash never locked in orders
-    max_markets: int = 2
+    max_markets: int = 4  # four min-size quotes fit ~$88 of deployable cash
     max_total_inventory_usd: Decimal = Decimal(60)
 
 
@@ -60,7 +65,8 @@ class QuotingSettings:
 
 @dataclass
 class SelectionSettings:
-    min_expected_daily_reward: float = 1.0  # Polymarket does not pay out under $1
+    min_expected_daily_reward: float = 0.25  # per market; below this a market is not worth the risk
+    min_total_daily_reward: float = 1.0  # Polymarket pays a day only if its total reaches $1
     min_hours_to_end: float = 72
     min_mid: float = 0.10
     max_mid: float = 0.90

@@ -5,7 +5,7 @@
 [capital]
 paper_cash = 110            # USD the paper account starts with (~100 EUR)
 reserve_fraction = 0.2      # share of cash never locked in orders
-max_markets = 2             # more markets = thinner slices; each must clear $1/day
+max_markets = 4             # four min-size quotes fit ~$88; rewards only need to reach $1/day in total
 max_total_inventory_usd = 60  # directional exposure across markets before new buys stop
 
 [quoting]
@@ -18,7 +18,8 @@ max_inventory_usd = 30      # per market: stop buying more of a side beyond this
 requote_ticks = 1           # move an order only when the target is this many ticks away
 
 [selection]
-min_expected_daily_reward = 1.0   # Polymarket does not pay amounts under $1
+min_expected_daily_reward = 0.25  # per market
+min_total_daily_reward = 1.0      # a day pays out only if all markets together earn >= $1
 min_hours_to_end = 72             # resolution approaching = information arriving
 min_mid = 0.10
 max_mid = 0.90
@@ -27,7 +28,8 @@ scan_limit = 3000                 # best net per $ was in $10-50/day pools, belo
 book_limit = 150
 # Fast markets where professional latency wins. Remove an entry only with data.
 # "temperature": weather markets lost on real trades in research/weather.py.
-exclude_keywords = ["up or down", "bitcoin", "ethereum", "solana", "xrp", " vs. ", " vs ", "o/u", "spread:", "temperature"]
+# " released by ", " released on ", " debut ": AI-model release/debut markets are toxic (research/BEST_MARKETS.md).
+exclude_keywords = ["up or down", "bitcoin", "ethereum", "solana", "xrp", " vs. ", " vs ", "o/u", "spread:", "temperature", " released by ", " released on ", " debut "]
 # Specialise: only markets whose question contains one of these words.
 include_keywords = []
 pinned_condition_ids = []

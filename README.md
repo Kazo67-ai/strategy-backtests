@@ -37,6 +37,7 @@ Going live (location check, keys, approvals, first small run) is in
 |---|---|
 | `pmm check` | Is trading allowed from this IP; wallet type, pUSD balance, approvals, relayer key |
 | `pmm scan` | Every reward market priced for your bankroll: pool, min size, cash locked, estimated $/day, and why rejected ones are rejected |
+| `pmm costs` | All costs, plus reward vs trading P&L replayed on 7 days of real trades, net per market |
 | `pmm run [--live]` | The bot. Paper unless `--live` **and** `live = true` in the config |
 | `pmm report [--paper]` | Per market: hours quoted, estimated vs paid rewards, fills, spread capture, 1m/10m/1h markouts, advice |
 | `pmm sim <slug>` | Replay price history to compare quote distances on one market |
@@ -90,10 +91,15 @@ tests/           offline tests, including a contract test against the installed 
 
 * Built on the official SDK `polymarket-client` 0.14 (pinned below 0.15). The older
   `py-clob-client` packages are deprecated.
-* 70 offline tests: reward math, quoting, selection, risk, the paper loop end to end,
-  the CLI, and the SDK calls the live path depends on (`pytest`).
-* The live path could not be run against Polymarket from the environment where this
-  was built (no network access to polymarket.com). Make the first live run small and
-  watched (GUIDE §3.7).
+* 98 offline tests: reward math, quoting, selection, costs, fills, risk, the paper loop
+  end to end, the CLI, and the SDK calls the live path depends on (`pytest`).
+* Tested on 29 Oct 2026 against Polymarket's real servers: market data, order books,
+  live price feed, logged-in read-only calls, paper trading on live books, and replays
+  of real trades. Real orders were never placed (the test machine's IP is US, which
+  Polymarket blocks), so make the first live run small and watched (GUIDE §3.7).
+* Results and next steps: [STRATEGY.md §0](docs/STRATEGY.md),
+  [research/BEST_MARKETS.md](research/BEST_MARKETS.md),
+  [research/MAKER_PLAYBOOK.md](research/MAKER_PLAYBOOK.md),
+  [research/BRIEFING.md](research/BRIEFING.md) (full context for a new session).
 
 Not financial advice. Check that Polymarket is allowed where you live.

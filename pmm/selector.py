@@ -179,7 +179,10 @@ def evaluate(market: MarketInfo, book: Book, settings: Settings, deployable: Dec
 
 
 def choose(candidates: list[Candidate], settings: Settings, deployable: Decimal) -> list[Candidate]:
-    """Greedy by return on locked cash, pinned markets first, within the cash we may lock."""
+    """Greedy by return on locked cash, pinned markets first, within the cash we may lock.
+
+    Returns nothing when the chosen set's rewards cannot reach the daily payout minimum.
+    """
     pinned = set(settings.selection.pinned_condition_ids)
     ranked = sorted(
         (c for c in candidates if c.eligible or c.market.condition_id in pinned),
@@ -193,6 +196,12 @@ def choose(candidates: list[Candidate], settings: Settings, deployable: Decimal)
         if candidate.capital <= remaining:
             chosen.append(candidate)
             remaining -= candidate.capital
+    # The $1 minimum payout applies to the day's total across markets: a set that earns
+    # less is paid nothing, so quoting it would only carry risk.
+    total = sum(c.expected_daily for c in chosen)
+    if chosen and total < settings.selection.min_total_daily_reward:
+        log.info("chosen markets earn ~$%.2f/day in total, below the $1 payout minimum", total)
+        return []
     return chosen
 
 

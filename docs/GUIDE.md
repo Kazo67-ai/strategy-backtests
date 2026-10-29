@@ -4,7 +4,9 @@ This is the full path from zero to a running bot: what market making is, what yo
 need, how to set it up, where the money comes from, what €100 can and cannot do, and
 what can go wrong. How to keep winning over months is in [STRATEGY.md](STRATEGY.md).
 
-Researched October 2026. Polymarket changes fast (three Python SDK generations in
+Researched October 2026 and then tested against Polymarket's real servers on
+29 October 2026 (market data, order books, live price feed, logged-in read-only
+calls and paper trading; no real orders). Polymarket changes fast (three Python SDK generations in
 2026 alone, new fee rules in July 2026), so every number below that comes from
 Polymarket's programs should be rechecked on polymarket.com before you rely on it.
 The bot reads the live values itself.
@@ -54,9 +56,14 @@ Points from the video (an analysis of Polymarket trades) that shape this project
 * The main risk is **one-sided fills**: only one side fills and the price keeps
   going, so you hold a losing position instead of a locked spread.
 * The winners are **automated**. The top 0.1% average more than 2,300 trades a day.
-* The creators' own AI weather market-making bot **lost $21.50 in a week**, and they
-  conclude that ordinary users struggle against firms with better infrastructure and
-  far more capital. Some platforms even partner with trading firms directly.
+* The creators had Claude build a two-sided maker bot for US-city **weather markets**,
+  using forecast models for its fair value, with $103. It made +$13 on day one and +$22
+  on day two, then lost four days in a row: **−$21.50 after one week**. "A bot is only
+  as smart as the strategy behind it."
+* They conclude that ordinary users struggle against firms with better infrastructure
+  and far more capital. Some platforms even partner with trading firms directly.
+* Our real-data testing matches their result: weather markets lose for makers on
+  Polymarket's real trade tape, so this bot excludes them by default (STRATEGY.md §0).
 
 The takeaway is not "don't do it". It is: don't play the game the firms are built
 for. STRATEGY.md covers how.
@@ -152,9 +159,10 @@ python -m pmm run           # paper trading on real books, no keys needed
 python -m pmm report --paper
 ```
 
-Paper mode uses real order books but a simulated account. It only fills an order when
-the real market trades *through* your price, so it shows the bad fills and misses most
-of the good ones. If paper trading looks disastrous, live will not be better.
+Paper mode uses real order books but a simulated account. An order fills when a real
+trade prints at or through its price, which assumes you were first in the queue, so
+paper results are somewhat optimistic about fills. If paper trading looks disastrous,
+live will not be better.
 
 ### 3.7 Go live, small
 
@@ -207,8 +215,14 @@ Each order scores `((max_spread − distance) / max_spread)² × size`, so being
 close to the midpoint scores much more than twice as much. Your buy-side and sell-side
 scores are combined so that **two-sided quoting is rewarded**. Between 10¢ and 90¢ a
 one-sided quote still scores, but at a third. Outside that range only two-sided
-quotes score. Your share of the pool is your score divided by everyone's. Payouts
-arrive daily, and amounts under $1 are not paid out.
+quotes score.
+
+The book is sampled once a minute at a random moment, and each sample is split
+between the makers present at that moment. A UTC day's samples are added up and
+paid at midnight UTC, in USDC.e. **A day pays out only if your earnings across all
+markets reach $1** ("Each day stands on its own", Polymarket help center). So
+several small markets can add up, and the bot only requires the day's total to reach
+$1. Confirmed against the official docs; the bot's formula matches them.
 
 Worked example: a market pays $20/day and the band is ±4¢. Others rest 1,000 shares
 3¢ from the mid and 200 shares 1¢ from the mid on each side, scoring
@@ -228,10 +242,13 @@ ranks them by expected dollars per day per dollar your quotes lock up.
 
 ### 4.3 Maker rebates
 
-Since 2026 most categories charge **takers** a fee:
+Since 2026 some categories charge **takers** a fee:
 `fee = shares × rate × (price × (1 − price))`. That is highest at 50¢ and falls toward
 0¢ and $1. Makers pay nothing and get a share of the takers' fees back.
-Third-party trackers (October 2026) list these rates:
+Third-party trackers (October 2026) list these category rates. **But measured on the
+150 largest reward markets, almost none charge anything**: 141 had no fee or a zero
+rate, and only a few sports-style markets charged 0.03 with a 15% rebate. So for a
+reward-focused maker, rebates are negligible:
 
 | Category | Taker rate | Max fee per 100 shares | Maker rebate |
 |---|---|---|---|
@@ -276,9 +293,17 @@ lock about $90, which means:
 
 Markets with a 100+ share minimum are out of reach until the account grows.
 
-**The $1 rule.** Rewards under $1 are not paid. A market where you'd earn $0.40 a day
-pays nothing, so the bot only quotes markets where it expects at least $1/day
-(`min_expected_daily_reward`), and with €100 that often means one market.
+**The $1 rule.** A day only pays out if your rewards *across all markets* reach $1.
+The bot therefore takes markets earning at least $0.25/day each
+(`min_expected_daily_reward`) but only quotes a set whose total reaches $1/day
+(`min_total_daily_reward`). With min-size-20 markets (about $18 each), $88 of
+deployable cash holds four markets at once (`max_markets = 4`).
+
+**What the real data showed (29 Oct 2026, `research/BEST_MARKETS.md`):** about four
+established markets looked able to net $1–2/day each after measured trading losses.
+A diversified set of four came to roughly $3.5–4/day on paper, or $1.5–2.5/day after
+a haircut for estimate noise. Confidence is low to moderate, and estimates moved a
+lot between scans minutes apart. Only real payouts can confirm it, so start small.
 
 **Three illustrative weeks** (not a forecast):
 
@@ -332,4 +357,5 @@ balance change.
 * Polymarket docs: [Liquidity rewards](https://docs.polymarket.com/market-makers/liquidity-rewards), [Getting started for market makers](https://docs.polymarket.com/market-makers/getting-started), [Wallets and authentication](https://docs.polymarket.com/trading/wallets-auth), [Deposit wallets](https://docs.polymarket.com/trading/deposit-wallets), [Geoblock](https://docs.polymarket.com/api-reference/geoblock), [Holding rewards](https://docs.polymarket.com/polymarket-learn/trading/holding-rewards), [SDK migration](https://docs.polymarket.com/migrate/clob-sdk-to-unified-sdk)
 * Polymarket help: [Geographic restrictions](https://help.polymarket.com/en/articles/13364163-geographic-restrictions), [Liquidity rewards](https://help.polymarket.com/en/articles/13364466-liquidity-rewards)
 * Fee and rebate rates (third-party, Oct 2026): [startpolymarket.com fees](https://startpolymarket.com/learn/polymarket-fees/), [polymarkettrader.com fee tool](https://polymarkettrader.com/tools/polymarket-fees/)
+* This repo's real-data research: [research/BEST_MARKETS.md](../research/BEST_MARKETS.md), [research/MAKER_PLAYBOOK.md](../research/MAKER_PLAYBOOK.md), `research/study*.py`
 * Market-making overviews (third-party): [startpolymarket.com market making](https://startpolymarket.com/strategies/market-making/), [reward farming](https://startpolymarket.com/strategies/reward-farming/), [poly-maker (open source)](https://github.com/warproxxx/poly-maker)

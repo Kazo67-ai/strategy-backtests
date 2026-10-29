@@ -101,3 +101,15 @@ def test_market_from_gamma():
     )
     m = market_from_gamma(gamma)
     assert (m.yes_asset, m.no_asset, m.tick, m.reward_max_spread) == ("1", "2", D("0.001"), D("0.03"))
+
+
+def test_payout_minimum_applies_to_the_days_total():
+    s = Settings()
+    s.capital.max_markets = 4
+
+    def cand(cid, daily):
+        return Candidate(market(condition_id=cid), capital=D(18), expected_daily=daily, mid=D("0.5"))
+
+    assert choose([cand("a", 0.4), cand("b", 0.4)], s, D(88)) == []
+    picked = choose([cand("a", 0.4), cand("b", 0.4), cand("c", 0.3)], s, D(88))
+    assert [c.market.condition_id for c in picked] == ["a", "b", "c"]

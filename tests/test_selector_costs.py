@@ -55,6 +55,20 @@ def test_weather_is_excluded_by_default():
     assert "temperature" in DEFAULT_EXCLUDES
 
 
+def test_release_and_debut_markets_are_excluded_by_default():
+    from pmm.selector import prefilter
+
+    s = Settings()
+    for question in (
+        "Gemini Carbon released by November 6, 2026?",
+        "Will Gemini Carbon be released on November 8, 2026?",
+        "Will Gemini Carbon debut at a score of at least 1520 by June 30, 2027?",
+    ):
+        assert "excluded keyword (fast market)" in prefilter(market(question=question), None, s, NOW)
+    kept = market(question="Will Shas be in the next Israeli government?")
+    assert prefilter(kept, None, s, NOW) == []
+
+
 def test_measured_trading_cost_ranks_by_net_and_rejects_toxic_markets():
     toxic = market(condition_id="0x" + "01" * 32, yes_asset="11", no_asset="12")
     quiet = market(condition_id="0x" + "02" * 32, yes_asset="21", no_asset="22")

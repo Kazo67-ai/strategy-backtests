@@ -9,6 +9,36 @@ data.
 
 ---
 
+## 0. What testing on the real servers showed (29 Oct 2026)
+
+Details: [research/BEST_MARKETS.md](../research/BEST_MARKETS.md), [research/MAKER_PLAYBOOK.md](../research/MAKER_PLAYBOOK.md), `research/study*.py`.
+
+* **Losses to informed traders decide everything.** Fees are about $0 for post-only
+  makers, and fixed costs come to about $0.03/day. Trading P&L measured on real trades:
+  AI-model "released by / debut" markets −$37 to −$280/day, busy weather ≈ −$6,
+  moving politics ≈ −$6, calm weather −$0.2 to −$1.6, slow macro/Fed flat to slightly
+  positive.
+* **Quote further out.** Across 15 markets and 7 days, trading P&L per market-day was
+  −3.00 at band 0.2, −2.03 at 0.4, −1.02 at 0.6 and −0.62 at 0.8. The default is 0.6.
+* **Skip wide books.** Books wider than 3× the reward band traded 7× worse
+  (`max_book_width = 3`).
+* **Skip weather.** Its losses follow local observation hours, not forecast releases,
+  so a blackout can't fix them; `temperature` is excluded by default.
+* **AI-release markets** are excluded by default.
+* **New reward pools are the biggest opportunity, but only briefly.** We'd get a ≥30%
+  share in 71% of pools under 6 hours old, but in only 11% at 6–24 hours. Pools still
+  empty after a day are mostly abandoned wide books.
+* **The $1 payout minimum is per day across all markets**, so four smaller markets can
+  add up.
+* **Mid-sized pools pay best per dollar.** The best net per dollar locked sat in
+  $10–50/day pools, so the scan now covers 3,000 markets instead of 500.
+* **Dead ends at €100:** extreme-price markets (crowded, need about $190), taker-delay
+  sports (min sizes 500–1,000), RFQ/combos (no reward pools), builder codes (need a
+  separate account), crypto TWAP rewards (ended). Sponsored and holding rewards are
+  cents a day.
+
+---
+
 ## 1. Where a small, slow player loses
 
 | Game | Who wins | Why you lose |
@@ -113,9 +143,11 @@ ranking tool, not a forecast: no queue and no real book.
 
 | Setting | Trade-off | Start | How to tune it |
 |---|---|---|---|
-| `quoting.band_fraction` | Closer to mid = more reward score **and** more (often toxic) fills | 0.5 | `pmm sim` per market, then the 1 h markouts in `pmm report`. Raise until markouts stop eating rewards |
+| `quoting.band_fraction` | Closer to mid = more reward score **and** more (often toxic) fills | 0.6 (from real data) | `pmm sim` per market, then the 1 h markouts in `pmm report`. Raise until markouts stop eating rewards |
 | `quoting.size_multiplier` | Bigger = more score, more capital locked, bigger bad fills | 1.0 | Raise only when cash allows and markouts are positive |
-| `capital.max_markets` | Diversification vs every market clearing the $1 minimum | 2 | Most €100 setups end up at 1. Raise as the account grows |
+| `capital.max_markets` | Diversification vs thinner slices | 4 | Four min-size-20 quotes fit $88. Only the day's total has to reach $1 |
+| `selection.max_book_width` | Skip books much wider than the reward band | 3.0 | Wider books traded 7× worse on real data |
+| `selection.measure_limit`, `unmeasured_cost_per_day` | Trade-tape replay per scan; prior cost for markets without trades | 10 / $0.25 | Raise the prior if unmeasured markets keep losing |
 | `capital.reserve_fraction` | Safety cash vs reward-earning capital | 0.2 | Keep ≥ 0.15. The reserve lets the bot exit and requote after fills |
 | `quoting.max_inventory_usd` / `capital.max_total_inventory_usd` | How much one-sided risk you accept | $30 / $60 | Lower it if you see repeated one-sided fills in one market |
 | `quoting.skew_ticks_per_clip`, `max_skew_ticks` | How hard quotes lean to shed inventory | 1 / 3 | Raise if inventory lingers. Lower if exits fill at bad prices |
@@ -127,7 +159,7 @@ ranking tool, not a forecast: no queue and no real book.
 | `selection.min_hours_to_end` | Reward time vs resolution-jump risk | 72 h | Longer for markets that resolve on a single announcement |
 | `selection.max_one_day_change` | Avoiding news-driven markets vs pool access | 10¢ | Tighten if fills cluster in recently moving markets |
 | `selection.exclude_keywords` / `include_keywords` | Avoiding fast markets / specialising | crypto, sports | Add every category that loses in `pmm report` |
-| `selection.min_expected_daily_reward` | Matches the $1 payout rule | $1.00 | Lower only if open end O2 shows the rule is per day, not per market |
+| `selection.min_expected_daily_reward` / `min_total_daily_reward` | Per-market floor / the $1 payout rule (per day, all markets) | $0.25 / $1.00 | Confirmed per day by the help center |
 | `selection.reselect_minutes` | Chasing better pools vs churn | 60 | Markets with inventory are kept until flat either way |
 | `runtime.merge_minutes` | Capital recycled sooner vs relayer calls | 10 | Fine as is |
 
@@ -136,8 +168,8 @@ ranking tool, not a forecast: no queue and no real book.
 | # | Open question | Why it matters | How to settle it |
 |---|---|---|---|
 | O1 | Does the bot's reward estimate match Polymarket's real scoring (adjusted midpoint, per-order min size)? | Market ranking depends on it | The bot asks Polymarket every 5 minutes whether each order scores and logs `not_scoring`. Compare paid rewards per market with `est_daily` after a few days |
-| O2 | Is the $1 minimum per market per day, or for the whole day? | Decides whether 2+ small markets can be worth it | Check your first payouts against the per-market earnings Polymarket reports |
-| O3 | Does the order book endpoint include the mirrored NO orders (unified book)? | The competition estimate assumes yes | Fetch one market's YES and NO books once. If one is not the mirror of the other, competition is under-counted and needs both books |
+| O2 | ~~Is the $1 minimum per market or per day?~~ **Settled: per day, summed across markets** (help center) | — | Implemented as `min_total_daily_reward` |
+| O3 | ~~Unified book?~~ **Settled: yes**, NO bids mirror YES asks exactly | — | — |
 | O4 | Are fills inferred from balance changes accurate enough? | Markouts and the report depend on fill prices | Compare the journal's fills with your trade history on polymarket.com. If they differ, switch fill detection to the account-trades endpoint |
 | O5 | How pessimistic is the paper fill model? | Paper results are the go/no-go signal | After two live weeks, compare live fill counts and markouts with a paper run on the same markets |
 | O6 | Quoting around the market mid vs your own fair value | In your niche you may know better than the mid | Next feature: a per-market fair-value override that centres (and skews) quotes. Only worth it once your journal shows where your judgment beats the mid |
@@ -147,6 +179,10 @@ ranking tool, not a forecast: no queue and no real book.
 | O10 | Hosting | Uptime vs cost vs location rules | Home hardware first. A server only when the account is large enough that €5/month is under ~1% |
 | O11 | SDK upgrades | Polymarket ships breaking changes | Upgrade deliberately: bump the pin, run the tests (contract test included), paper-run a day |
 | O12 | Withdrawals and taxes | Fixed costs and paperwork | Withdraw rarely and in bulk. Keep the journal and Polymarket's accounting export |
+| O13 | **New-pool sniping (best next build)** | New pools pay a lone maker the whole pool, mostly in their first ~6 h | Detect pools by reward start time, quote them first with tight limits, and measure their adverse selection. Steps in MAKER_PLAYBOOK.md |
+| O14 | Date-specific news markets ("… on Oct 30?") | The paper run picked them after the AI-release excludes | Add an exclude or a "resolves within days on a single event" rule |
+| O15 | The 50% planning cap for uncontested pools | Our assumption; the docs name no per-maker cap | Calibrate against the first real payouts |
+| O16 | Time-of-day competition | Nights and weekends may pay more | Run a 48 h in-band competition sampler (outlined in MAKER_PLAYBOOK.md) |
 
 ### 4.3 When to scale, and when to stop
 
