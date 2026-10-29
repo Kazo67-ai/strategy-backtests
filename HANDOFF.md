@@ -1,4 +1,4 @@
-# HANDOFF: Polymarket market maker (~€100), state as of 2026-10-29 16:20 UTC
+# HANDOFF: Polymarket market maker (~€100), state as of 2026-10-29 23:50 UTC
 
 Read this first. It supersedes `research/BRIEFING.md` (written at 02:00 UTC the same day).
 Details live in the files linked below.
@@ -195,6 +195,37 @@ The bot rescans every 10 minutes:
        `pause` event whenever a market is skipped for cooldown or blackout, even with no open orders.
   - "Senate odds X% on Nov 2" markets follow the main Senate market and jump with it: 4–8.5¢ moves within minutes.
     They pay well on paper but are jumpy for a maker. Consider excluding them or giving them a wider band.
+
+- **Version D** (main + guard fix + latency command, branch head e001875): **23:19–23:43+ UTC**, a night run.
+  - Config `data/d/config.toml`. Status script
+    `/tmp/claude-0/-home-user-strategy-backtests/c7c414a5-42ee-519e-b7d9-98517ee5c09a/scratchpad/status.py data/d`.
+  - **At 24 min: est. rewards $1.45, trading $0.00, 0 fills, 0 errors, 6 guard pulls, 1 switch.**
+  - **Night effect, strongly confirmed.** At 23:19 UTC every pick was uncontested, at the 50% cap: Brazil courts oil
+    tax $100/day, Microsoft #3 $70.50, LA home value $60, Brazil inflation $36.50, later Shas $66–75. By day Shas and
+    Brazil inflation were worth about $1.6–6/day to us.
+    - Competition came back within minutes in places: Brazil inflation went $35.86 → $3.06 between 23:33 and 23:38,
+      Microsoft $70.50 → $23.31.
+    - A 24/7 bot earns most at night; day-time estimates are the conservative ones (feeds O16).
+  - **The relative guard fires more often in tight markets.** Brazil inflation +1.55¢ and LA −1.5¢ each triggered it,
+    6 pulls in 24 min, 0 fills. If it proves too sensitive over a long run, raise `guard_fraction` to 0.8.
+  - **A stuck market blocked a slot.** "Brazil's top courts strike down oil export tax" has a very thin book
+    (0.42/0.51) with flashing orders. Its price jumped about 10¢ back and forth, so every 10-min pause ended in a new
+    one. It was paused for 20+ minutes and was even re-picked at the 23:39 rescan, because selection didn't know it
+    was paused. Fixed, see below.
+- **Fixes after run D** (user request; offline tests pass, 115 total):
+  1. **Stuck markets are swapped out.** The bot records every pass as paused or quoting. At each rescan, a market
+     paused for more than `max_paused_fraction` (0.5) of the last `paused_window_minutes` (30) is passed to
+     `scan(exclude=...)`. It loses the incumbent bonus, gets the reason "paused most of the recent window (stuck)",
+     and a `stuck` event is logged. At least 30 passes (~5 min) of history are needed first.
+  2. **Every pause is logged and visible.** `pause` / `resume` events are written on each transition, including
+     when the guard has already cancelled the orders. A paused market keeps writing snapshots with no bid/ask and
+     est. 0, so status screens show it as PAUSED instead of making it disappear. This closes §6 issue 2.
+  - **Rescan rate not changed (still 10 min), by decision.** New pools stay attractive for hours, the stuck-market
+    problem is fixed directly, and a rescan currently blocks quoting for its duration (tens of seconds), so faster
+    rescans would cost reward time. Revisit only together with O17: faster rescans only in the Tue/Wed new-pool
+    windows. If rescans become more frequent, run the scan as a background task first and cache the trade-replay
+    results per market (for about 1 hour).
+  - §6 issue 1 (market flipping between scans) is still open.
 
 ## 7. Next steps (in order)
 

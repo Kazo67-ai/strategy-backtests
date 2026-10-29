@@ -239,3 +239,39 @@ def test_guard_fires_before_the_price_reaches_our_orders(setup):
     assert run(exchange.open_orders())  # small wiggle: quotes stay
     run(bot.on_tick(YES, quoted - threshold))
     assert run(exchange.open_orders()) == []  # pulled before the bid could fill
+
+
+def test_pauses_are_logged_even_without_open_orders_and_resume(setup):
+    bot, client, exchange, journal, clock = setup
+    run(bot.step())
+    run(bot.on_tick(YES, D("0.45")))  # guard cancels everything first
+    assert run(exchange.open_orders()) == []
+    bot.risk.start_cooldown(CID, clock.t)
+    clock.t += 10
+    run(bot.step())
+    kinds = [k for (k,) in journal.rows("SELECT kind FROM events ORDER BY ts")]
+    assert "pause" in kinds  # logged although no orders were left to pull
+    paused = journal.rows("SELECT bid, ask, est_daily FROM snapshots ORDER BY ts DESC LIMIT 1")
+    assert paused == [(None, None, 0.0)]  # paused markets stay visible
+    clock.t += bot.s.risk.cooldown_seconds + 10
+    run(bot.step())
+    assert [k for (k,) in journal.rows("SELECT kind FROM events")][-1] == "resume"
+
+
+def test_stuck_markets_are_swapped_out_at_the_next_rescan(setup, monkeypatch):
+    import pmm.bot as botmod
+
+    bot, client, exchange, journal, clock = setup
+    for i in range(40):  # 40 passes, 30 of them paused
+        bot._note_pause(CID, clock.t + i * 10, "price moving" if i % 4 else None, market())
+    assert bot.paused_fraction(CID) == pytest.approx(0.75)
+    seen = {}
+
+    async def fake_scan(*args, **kwargs):
+        seen.update(kwargs)
+        return [], []
+
+    monkeypatch.setattr(botmod, "scan", fake_scan)
+    run(bot.select_markets())
+    assert CID in seen["exclude"] and CID not in seen["incumbents"]
+    assert ("stuck",) in journal.rows("SELECT kind FROM events")

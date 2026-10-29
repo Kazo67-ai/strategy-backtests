@@ -89,6 +89,8 @@ class SelectionSettings:
     # 6 h old offered a >= 30% share vs 11% at 6-24 h), but nobody has measured their
     # trading losses yet, so these slots are small and capped.
     skip_dates_within_hours: float = 72  # skip questions whose latest date is past or this close
+    max_paused_fraction: float = 0.5  # drop a market paused more than this share of the window...
+    paused_window_minutes: float = 30  # ...measured over this many minutes, at the next rescan
     smooth_scans: int = 3  # rank on the median reward estimate of the last N scans (1 = off)
     switch_margin: float = 0.3  # a new market must beat a quoted one by this fraction
     tight_band_min_prints: int = 25  # trades needed before quoting closer than band_fraction

@@ -21,6 +21,7 @@ import contextlib
 import dataclasses
 import logging
 import time
+from collections import deque
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -79,6 +80,8 @@ class Bot:
         self._rewards_day: str | None = None
         self._errors = 0
         self.smoother = RewardSmoother(settings.selection.smooth_scans)
+        self._pause_log: dict[str, deque[tuple[float, bool]]] = {}  # per pass: (ts, paused)
+        self._pause_reason: dict[str, str | None] = {}
 
     # --- market set ----------------------------------------------------------------
 
@@ -97,6 +100,12 @@ class Bot:
 
     async def select_markets(self) -> None:
         self._last_select = self.clock()
+        stuck = frozenset(
+            cid for cid in self.markets if self.paused_fraction(cid) > self.s.selection.max_paused_fraction
+        )
+        for cid in stuck:
+            self.journal.event("stuck", cid, f"paused {self.paused_fraction(cid):.0%} of the window")
+            log.warning("swapping out %s: paused most of the time", self.markets[cid].question[:60])
         try:
             chosen, _ = await scan(
                 self.data,
@@ -104,7 +113,8 @@ class Bot:
                 await self.ex.cash(),
                 self.now(),
                 smoother=self.smoother,
-                incumbents=frozenset(self.markets),
+                incumbents=frozenset(self.markets) - stuck,
+                exclude=stuck,
             )
         except Exception as error:
             log.warning("market scan failed, keeping current markets: %s", error)
@@ -169,6 +179,7 @@ class Bot:
                     reason = "price moving, cooling down"
                 else:
                     reason = self.risk.blackout(market, now)
+            self._note_pause(cid, ts, reason, market)
             if reason is not None:
                 if mine:
                     await self.ex.cancel_market(market)
@@ -176,6 +187,18 @@ class Bot:
                     log.info("pulled quotes on %s: %s", market.question[:60], reason)
                 self.resting[cid] = []
                 self.quoted_mid.pop(market.yes_asset, None)
+                if book is not None and mid is not None:  # keep paused markets visible
+                    self.journal.snapshot(
+                        ts,
+                        cid,
+                        mid=float(mid),
+                        best_bid=float(book.best_bid) if book.best_bid is not None else None,
+                        best_ask=float(book.best_ask) if book.best_ask is not None else None,
+                        est_share=0.0,
+                        est_daily=0.0,
+                        yes=float(inventories[cid].yes),
+                        no=float(inventories[cid].no),
+                    )
                 continue
             assert book is not None and mid is not None
 
@@ -203,7 +226,7 @@ class Bot:
             inv = inventories[cid]
             if cid in self.exiting and inv.yes < market.min_order_size and inv.no < market.min_order_size:
                 await self.ex.cancel_market(market)
-                del self.exiting[cid]
+                self.exiting.pop(cid, None)
                 self.quoted_mid.pop(market.yes_asset, None)
                 self.journal.event("exited", cid)
 
@@ -215,6 +238,29 @@ class Bot:
             self.halted = True
             await self.ex.cancel_all()
         self.journal.commit()
+
+    def _note_pause(self, cid: str, ts: float, reason: str | None, market: MarketInfo) -> None:
+        """Record every pass as paused or quoting, and log each pause and resume once."""
+        window = self.s.selection.paused_window_minutes * 60
+        samples = self._pause_log.setdefault(cid, deque())
+        samples.append((ts, reason is not None))
+        while samples and ts - samples[0][0] > window:
+            samples.popleft()
+        before = self._pause_reason.get(cid)
+        if reason is not None and before is None:
+            self.journal.event("pause", cid, reason)
+            log.info("paused %s: %s", market.question[:60], reason)
+        elif reason is None and before is not None:
+            self.journal.event("resume", cid, "")
+            log.info("resumed %s", market.question[:60])
+        self._pause_reason[cid] = reason
+
+    def paused_fraction(self, cid: str, min_samples: int = 30) -> float:
+        """Share of recent passes this market spent paused (0 until there is enough history)."""
+        samples = self._pause_log.get(cid)
+        if not samples or len(samples) < min_samples:
+            return 0.0
+        return sum(paused for _, paused in samples) / len(samples)
 
     def _params_for(self, market: MarketInfo) -> Any:
         """Per-market distance from the trade tape; less inventory in unmeasured new pools."""

@@ -297,6 +297,7 @@ async def scan(
     now: datetime | None = None,
     smoother: RewardSmoother | None = None,
     incumbents: frozenset[str] = frozenset(),
+    exclude: frozenset[str] = frozenset(),
 ) -> tuple[list[Candidate], list[Candidate]]:
     """Return (chosen, every evaluated candidate) using live public data."""
     now = now or datetime.now(UTC)
@@ -371,6 +372,9 @@ async def scan(
         log.warning("trade-tape cost measurement failed: %s", error)
     if smoother is not None:
         smoother.apply(evaluated)
+    for c in evaluated:
+        if c.market.condition_id in exclude:
+            c.reasons.append("paused most of the recent window (stuck)")
     chosen = choose([c for c in evaluated if c.mid is not None], settings, deployable, incumbents)
     return [await enrich(client, c) for c in chosen], evaluated
 

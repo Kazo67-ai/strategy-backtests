@@ -222,3 +222,11 @@ def test_incumbents_need_a_clearly_better_challenger():
     assert choose([held, challenger], s, D(88), frozenset({"held"}))[0].market.condition_id == "held"
     challenger.expected_daily = 2.8
     assert choose([held, challenger], s, D(88), frozenset({"held"}))[0].market.condition_id == "new"
+
+
+def test_scan_excludes_markets_reported_stuck():
+    client = FakeClient({YES: book(bids=(("0.49", 30),), asks=(("0.51", 30),))}, [reward_market()])
+    from tests.fakes import CID
+
+    chosen, evaluated = asyncio.run(scan(client, Settings(), D(110), exclude=frozenset({CID})))
+    assert chosen == [] and any("stuck" in r for c in evaluated for r in c.reasons)
