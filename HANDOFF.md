@@ -263,6 +263,61 @@ The user also asked, and was told:
 - **A VM close to Polymarket's servers:** not needed for latency. A VM only helps uptime, and only from an allowed
   country.
 
+## 7c. Live order-path and speed test, without money (requested by the user, in progress)
+
+**Goal:** prove the full live path works (login, signing, posting, cancelling, heartbeat, live feed) and measure the
+speed of each step, without risking money. The plan is to send real orders that must fail because the wallet is empty.
+
+**SDK findings that shape the design** (polymarket-client 0.14 source):
+- **There is no test environment.** The SDK only defines `production` (clob.polymarket.com, chain 137), so every
+  test hits the real servers.
+- **`place_limit_order` (used by the live bot) sends an approval transaction automatically** when an order is
+  rejected for balance or allowance. See `_internal/actions/orders/place.py`,
+  `post_order_with_allowance_recovery` → `approve_erc20` / `approve_erc1155_for_all`.
+  - That's acceptable for a funded live account, since approvals are needed anyway.
+  - A test on an empty wallet must never use it: an EOA without POL would try to broadcast and fail, and a gasless
+    wallet would use the relayer.
+- **`create_limit_order` + `post_order` signs and posts with no recovery step** and no transactions. That's the safe
+  path for the test.
+- **This cloud container is geoblocked (US).** Posting orders from here, even ones bound to fail, means placing
+  orders from a blocked location, so it is **not done here**. Order posting is tested only on the user's own
+  machine. Logged-in read-only calls and heartbeats do work from here (verified earlier with a throwaway key).
+
+**Design: `python -m pmm latency [--throwaway] [--tries N]`**
+- `--throwaway` creates a random private key, used as an EOA wallet with no funds, no keys and no setup, and
+  discards it afterwards.
+- Steps, each timed (min, median and max in ms):
+  - login (derive API key);
+  - reward markets page, one order book, 10 books in one request, live feed time to first event;
+  - pUSD balance, list open orders, cancel all, heartbeat (with `--throwaway` only, because it arms the dead-man
+    switch for that API key);
+  - sign an order locally;
+  - **post the order, which must be rejected**, then cancel all again.
+- **Safety rules** (each covered by a test):
+  - never post from a geoblocked IP;
+  - never post from a wallet holding more than $0.01;
+  - always use post-only, BUY, minimum size, at one tick (1¢), far below any market;
+  - cancel all right after posting;
+  - never use `place_limit_order`.
+- With the user's own key (no `--throwaway`) the heartbeat is skipped. It must not run while the bot runs on the same
+  key, because heartbeat IDs would clash.
+
+**Current state, not yet verified or committed:**
+- `pmm/latency.py`: the test logic (`run_latency`, `Timing`, `render`).
+- `pmm/cli.py`: the `cmd_latency` command and its `--throwaway`/`--tries` arguments, wired in.
+- `tests/test_latency.py`: three offline safety tests (blocked IP → no post; funded wallet → no post; empty wallet in
+  an allowed location → posts and records the rejection).
+
+**Next steps:**
+1. Run `ruff check pmm tests`, `ruff format --check pmm tests` and `pytest`. Fix anything, then commit.
+2. Run `python -m pmm latency --throwaway` **here**. It covers everything except posting, which it skips because of
+   the geoblock. Record the timings below.
+3. **The user runs `python -m pmm latency --throwaway` on their own machine** in an allowed country. That gives the
+   real order-path test: signing, posting, the "not enough balance" rejection, timings from their location.
+4. Open a PR with the guard fix (56ae763), this handoff file and the latency command. The user said yes to the PR.
+
+**Timings from this cloud container (US/OH):** to be filled in after step 2.
+
 ## 8. File map
 
 - `README.md`: overview and commands.
