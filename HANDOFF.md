@@ -1,4 +1,4 @@
-# HANDOFF: Polymarket market maker (~€100), state as of 2026-10-29 15:55 UTC
+# HANDOFF: Polymarket market maker (~€100), state as of 2026-10-29 16:00 UTC
 
 Read this first. It supersedes `research/BRIEFING.md` (written at 02:00 UTC the same day).
 Details live in the files linked below.
@@ -128,12 +128,52 @@ The bot rescans every 10 minutes:
   at band 0.4.
 - **Both**: 0 fills, 0 errors. About 80% of the estimated reward pace (~$80/day) came from one new pool capped at 50%,
   which is not credible as a steady state. Established markets alone came to about $12/day estimated (unverified).
-- **Version C** (main + guard fix 56ae763) started at **15:20 UTC for 50 minutes** (ends about 16:10).
+- **Version C** (main + guard fix 56ae763): 15:21–15:57 UTC (35.5 min), **stopped early by the user**.
+  It shut down cleanly through the STOP file and cancelled all its orders.
+
+  **Final results:**
+
+  | Market | Minutes quoted | Est. reward earned |
+  |---|---|---|
+  | Democratic Senate odds >68% on November 2? | 18 | $0.82 |
+  | "Nobody Wants This: Season 3" #2 US Netflix show | 24 | $0.35 |
+  | Brazil Q3 2026 GDP growth (QoQ) 0.0–0.2% | 25 | $0.31 |
+  | Steven Snell wins 2026 Williamson County Judge | 15 | $0.27 |
+  | Democratic Senate odds 64–66% on November 2? | 10 | $0.17 |
+  | Heather Jefts wins 2026 Williamson County Judge | 5 | $0.09 |
+  | OpenRouter 185–195T tokens, week of Nov 2 | 10 | $0.06 |
+  | Rihanna #2 monthly Spotify listeners | 2 | $0.03 |
+  | **Total** | | **≈ $2.11 estimated rewards; trading $0.00; equity $110.00** |
+
+  - **0 fills, 0 errors, 6 warnings** (the guard pulls).
+  - **6 guard pulls, all before any fill:**
+
+    | Time | Market | Move |
+    |---|---|---|
+    | 15:23 | Rihanna | 0.435 → 0.635, a thin-book flash: the size-filtered mid stayed at 0.435 |
+    | 15:30 | Senate 64–66% | 0.19 → 0.145 |
+    | 15:30 | Senate >68% | 0.42 → 0.46 |
+    | 15:42 | Steven Snell | 0.345 → 0.295 |
+    | 15:46 | Senate >68% | 0.42 → 0.505 |
+    | 15:51 | Netflix | 0.755 → 0.73 |
+
+  - **Pauses and switches:** 1 logged volatility pause (Netflix 15:28); more pauses were unlogged (issue 2 below).
+    3 clean exits.
+  - **Caveat:** the $2.11 in 35 min is an estimate. Most of it comes from uncontested markets at the 50% planning cap,
+    paper mode pays nothing, and with 0 fills nothing was learned about trading losses.
+  - **Verdict:**
+    - The relative guard works: every jump was caught before a fill, and thin-book flashes cost only one requote
+      instead of a 10-minute pause.
+    - Market flipping (issue 1) and unlogged pauses (issue 2) are the next fixes.
+    - The guard fix 56ae763 is ready for a PR.
+  - Same files as below: `data/c/` (journal, log, config).
+
+- **Run C setup notes:**
   - Config `data/c/config.toml`, journal `data/c/paper-journal.sqlite`, log `data/c/paper-run.log`.
   - A watcher alerts on errors, fills or a halt. The status script is
     `/tmp/claude-0/-home-user-strategy-backtests/c7c414a5-42ee-519e-b7d9-98517ee5c09a/scratchpad/status_c.py`.
   - `data/` is gitignored, so these files exist only in this container.
-  - **Interim results at 15:49 UTC (28 min):**
+  - **Interim results at 15:49 UTC (28 min; superseded by the final results above):**
     - 0 fills, 0 errors.
     - **5 guard pulls, all before any fill**, on real moves or thin-book flashes. The largest was Senate >68%,
       0.42 → 0.505. There were 3 volatility pauses (10 min each) and 2 switches.
@@ -158,8 +198,10 @@ The bot rescans every 10 minutes:
 
 ## 7. Next steps (in order)
 
-1. **Evaluate paper run C.** Check guard pulls versus false alarms, fills, errors and switches. Then open a PR for
-   56ae763 if it looks good.
+1. **Paper run C is evaluated (§6): the guard fix works.**
+   - Open a PR for 56ae763 and this handoff file.
+   - Then fix the market flipping and the unlogged pauses (§6 issues 1–2).
+   - Then build mitigations 1–2 from §7b, test-first.
 2. **User, on their own computer** (checklist in docs/GUIDE.md §3; the user already has the steps):
    - check geoblock;
    - fund a dedicated account;
