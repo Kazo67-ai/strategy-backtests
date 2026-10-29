@@ -28,6 +28,7 @@ from pmm.rewards import (
 )
 
 log = logging.getLogger(__name__)
+SNIPE_BOOK_LIMIT = 30  # new pools priced per scan, on top of book_limit
 
 
 @dataclass
@@ -271,7 +272,10 @@ async def scan(
         ),
         reverse=True,
     )
-    shortlist = passing[: sel.book_limit]
+    # New pools get their own small share of the priced books, so they can't crowd out
+    # the established markets.
+    snipes = [m for m in passing if m.snipe][:SNIPE_BOOK_LIMIT]
+    shortlist = snipes + [m for m in passing if not m.snipe][: sel.book_limit]
     books = await fetch_books(client, [m.yes_asset for m in shortlist]) if shortlist else {}
 
     evaluated: list[Candidate] = [Candidate(m, reasons=r) for m, r in pre if r]
@@ -282,7 +286,10 @@ async def scan(
             continue
         evaluated.append(evaluate(market, book, settings, deployable))
     try:
-        await measure_costs(client, [c for c in evaluated if c.eligible], settings)
+        # Measured separately so the few-trade new pools don't use up the replay budget.
+        eligible = [c for c in evaluated if c.eligible]
+        await measure_costs(client, [c for c in eligible if not c.market.snipe], settings)
+        await measure_costs(client, [c for c in eligible if c.market.snipe], settings)
     except Exception as error:  # selection still works on reward estimates alone
         log.warning("trade-tape cost measurement failed: %s", error)
     chosen = choose([c for c in evaluated if c.mid is not None], settings, deployable)

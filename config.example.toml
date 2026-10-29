@@ -29,7 +29,7 @@ book_limit = 150
 # Fast markets where professional latency wins. Remove an entry only with data.
 # "temperature": weather markets lost on real trades in research/weather.py.
 # " released by ", " released on ", " debut ": AI-model release/debut markets are toxic (research/BEST_MARKETS.md).
-exclude_keywords = ["up or down", "bitcoin", "ethereum", "solana", "xrp", " vs. ", " vs ", "o/u", "spread:", "temperature", " released by ", " released on ", " debut "]
+exclude_keywords = ["up or down", "bitcoin", "ethereum", "solana", "xrp", " vs. ", " vs ", "o/u", "spread:", "temperature", " released by ", " released on ", " released between ", " release by ", " eliminated ", " debut "]
 # Specialise: only markets whose question contains one of these words.
 include_keywords = []
 pinned_condition_ids = []

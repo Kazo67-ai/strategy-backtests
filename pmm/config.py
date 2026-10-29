@@ -30,6 +30,10 @@ DEFAULT_EXCLUDES = [
     # real prints lost $37-280/day, and they fill the new $200/day pools (BEST_MARKETS.md).
     " released by ",
     " released on ",
+    " released between ",
+    " release by ",
+    # Weekly TV eliminations (e.g. Dancing With The Stars) jump at every broadcast.
+    " eliminated ",
     " debut ",
 ]
 
