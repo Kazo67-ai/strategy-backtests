@@ -2,9 +2,9 @@
 
 Run next to ``pmm run``, pointing at the bot's journal:
 
-    python research/watch.py --config data/i/config.toml --journal data/i/paper-journal.sqlite \
+    PYTHONPATH=. python research/watch.py --config data/i/config.toml --journal data/i/paper-journal.sqlite \
         --out data/i/watch.sqlite
-    python research/watch.py --report --journal data/i/paper-journal.sqlite --out data/i/watch.sqlite
+    PYTHONPATH=. python research/watch.py --report --journal data/i/paper-journal.sqlite --out data/i/watch.sqlite
 
 It records, independently of the bot:
 
