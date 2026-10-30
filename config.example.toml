@@ -42,6 +42,7 @@ skip_dates_within_hours = 72      # skip questions about a date that is past or 
 max_paused_fraction = 0.5         # swap out a market paused more than half of the last...
 paused_window_minutes = 30        # ...30 minutes (stuck in volatility pauses)
 stuck_exclude_minutes = 60        # keep a stuck market and its event's siblings out this long
+stuck_exclude_max_minutes = 720   # each repeat within a day doubles it, up to 12 h
 uncontested_quote_share = 0.4     # expected share of time quoting for uncontested markets without history
 smooth_scans = 3                  # rank on the median reward estimate of the last N scans
 switch_margin = 0.3               # a new market must beat a quoted one by 30% to replace it

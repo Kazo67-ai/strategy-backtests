@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS rewards (
 );
 CREATE TABLE IF NOT EXISTS events (ts REAL, kind TEXT, condition_id TEXT, detail TEXT);
 CREATE TABLE IF NOT EXISTS stuck (kind TEXT, key TEXT, until REAL, PRIMARY KEY (kind, key));
+CREATE TABLE IF NOT EXISTS strikes (kind TEXT, key TEXT, count INTEGER, last REAL, PRIMARY KEY (kind, key));
 """
 
 
@@ -97,6 +98,15 @@ class Journal:
     def load_stuck(self, kind: str, now: float) -> dict[str, float]:
         """Exclusions still running, so a restart doesn't forget stuck markets."""
         return dict(self.db.execute("SELECT key, until FROM stuck WHERE kind = ? AND until > ?", (kind, now)))
+
+    def add_strike(self, kind: str, key: str, ts: float, memory: float) -> int:
+        """Count one more time this market or event got stuck; strikes older than ``memory`` lapse."""
+        row = self.db.execute(
+            "SELECT count, last FROM strikes WHERE kind = ? AND key = ?", (kind, key)
+        ).fetchone()
+        count = row[0] + 1 if row is not None and ts - row[1] < memory else 1
+        self.db.execute("INSERT OR REPLACE INTO strikes VALUES (?, ?, ?, ?)", (kind, key, count, ts))
+        return count
 
     def commit(self) -> None:
         self.db.commit()

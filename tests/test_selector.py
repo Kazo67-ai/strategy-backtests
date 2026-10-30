@@ -190,9 +190,10 @@ def test_questions_about_past_or_imminent_dates_are_skipped():
     assert latest_question_date("Released by January 3?", now).year == 2027
     assert latest_question_date("Will Shas be in the next government?", now) is None
     s = Settings()
-    past = market_from_reward(reward_market(question="Shipping targeted in Hormuz on October 26, 2026?"), now)
-    soon = market_from_reward(reward_market(question="Senate odds on October 30?"), now)
-    later = market_from_reward(reward_market(question="Senate odds on November 9?"), now)
+    # built at the real time (the fake reward program starts a day before it); judged at `now`
+    past = market_from_reward(reward_market(question="Shipping targeted in Hormuz on October 26, 2026?"), NOW)
+    soon = market_from_reward(reward_market(question="Senate odds on October 30?"), NOW)
+    later = market_from_reward(reward_market(question="Senate odds on November 9?"), NOW)
     assert any("already decided" in r for r in prefilter(past, D("0.5"), s, now))
     assert any("already decided" in r for r in prefilter(soon, D("0.5"), s, now))
     assert prefilter(later, D("0.5"), s, now) == []
@@ -278,3 +279,32 @@ def test_candidates_the_replay_did_not_reach_carry_the_unmeasured_cost():
     priced = [c for c in evaluated if c.mid is not None]
     assert priced and all(c.trading_daily == -s.selection.unmeasured_cost_per_day for c in priced)
     assert not any(c.measured for c in priced)
+
+
+def test_a_calm_sibling_we_quote_is_not_excluded_with_its_stuck_event():
+    """Run H: Yashar got stuck and took the calm Yisrael Beiteinu (same event) out with it."""
+    calm = reward_market()
+    calm.event_id = "e1"
+    client = FakeClient({YES: book(bids=(("0.49", 30),), asks=(("0.51", 30),))}, [calm])
+    from tests.fakes import CID
+
+    kwargs = dict(exclude_events=frozenset({"e1"}))
+    _, evaluated = asyncio.run(scan(client, Settings(), D(110), **kwargs))
+    assert any("same event" in r for c in evaluated for r in c.reasons)  # new sibling: kept out
+    _, evaluated = asyncio.run(scan(client, Settings(), D(110), incumbents=frozenset({CID}), **kwargs))
+    assert not any("same event" in r for c in evaluated for r in c.reasons)  # quoted sibling stays
+
+
+def test_scan_does_not_count_our_own_live_orders_as_competition():
+    from pmm.models import Order
+
+    mine = [Order("1", YES, "BUY", D("0.49"), D(30)), Order("2", NO, "BUY", D("0.49"), D(30))]
+    alone = FakeClient({YES: book(bids=(("0.40", 100),), asks=(("0.60", 100),))}, [reward_market()])
+    ours = FakeClient(
+        {YES: book(bids=(("0.49", 30), ("0.40", 100)), asks=(("0.51", 30), ("0.60", 100)))}, [reward_market()]
+    )
+    _, base = asyncio.run(scan(alone, Settings(), D(110)))
+    _, seen = asyncio.run(scan(ours, Settings(), D(110), own_orders=mine))
+    assert seen[0].share == pytest.approx(base[0].share)
+    _, counted = asyncio.run(scan(ours, Settings(), D(110)))
+    assert counted[0].share < base[0].share  # without stripping we compete with ourselves

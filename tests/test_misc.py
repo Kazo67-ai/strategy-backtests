@@ -151,3 +151,18 @@ def test_relative_guard_in_the_replay_pulls_earlier_than_a_fixed_3c():
     fixed = sim.replay_trades(mids, prints, guard_move=0.03, **common)
     relative = sim.replay_trades(mids, prints, guard_move=0.03, guard_fraction=0.7, **common)
     assert relative.fills <= fixed.fills
+
+
+def test_strip_and_overlay_own_orders_round_trip():
+    from pmm.models import Order
+    from pmm.rewards import overlay_orders, strip_orders
+    from tests.fakes import NO, YES, book, market
+
+    m = market()
+    raw = book(bids=(("0.49", 100), ("0.45", 50)), asks=(("0.51", 100),))
+    mine = [Order("1", YES, "BUY", D("0.47"), D(20)), Order("2", NO, "BUY", D("0.49"), D(20))]  # ask 0.51
+    live = overlay_orders(raw, m, mine)
+    assert [(l.price, l.size) for l in live.bids] == [(D("0.49"), 100), (D("0.47"), 20), (D("0.45"), 50)]
+    assert [(l.price, l.size) for l in live.asks] == [(D("0.51"), 120)]
+    assert strip_orders(live, m, mine) == raw
+    assert strip_orders(raw, m, []) is raw

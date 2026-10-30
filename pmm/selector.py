@@ -20,7 +20,7 @@ from typing import Any
 
 from pmm.config import Settings
 from pmm.exchange import fetch_books
-from pmm.models import Book, Inventory, MarketInfo
+from pmm.models import Book, Inventory, MarketInfo, Order
 from pmm.quoting import build_quotes, quote_size
 from pmm.rewards import (
     MAX_PLANNING_SHARE,
@@ -29,6 +29,7 @@ from pmm.rewards import (
     estimated_share,
     max_spread_to_price,
     side_scores,
+    strip_orders,
 )
 
 log = logging.getLogger(__name__)
@@ -347,6 +348,7 @@ async def scan(
     exclude_events: frozenset[str] = frozenset(),
     quote_share: dict[str, float] | None = None,
     excluded_tagged: frozenset[str] | None = None,
+    own_orders: list[Order] | None = None,
 ) -> tuple[list[Candidate], list[Candidate]]:
     """Return (chosen, every evaluated candidate) using live public data."""
     now = now or datetime.now(UTC)
@@ -410,6 +412,10 @@ async def scan(
     snipes = [m for m in passing if m.snipe][:SNIPE_BOOK_LIMIT]
     shortlist = snipes + [m for m in passing if not m.snipe][: sel.book_limit]
     books = await fetch_books(client, [m.yes_asset for m in shortlist]) if shortlist else {}
+    if own_orders:  # live books show our orders; don't count ourselves as competition
+        for m in shortlist:
+            if m.yes_asset in books:
+                books[m.yes_asset] = strip_orders(books[m.yes_asset], m, own_orders)
 
     evaluated: list[Candidate] = [Candidate(m, reasons=r) for m, r in pre if r]
     for market in shortlist:
@@ -422,7 +428,11 @@ async def scan(
     for c in evaluated:
         if c.market.condition_id in exclude:
             c.reasons.append("paused most of the recent window (stuck)")
-        elif c.market.event_id is not None and c.market.event_id in exclude_events:
+        elif (
+            c.market.event_id is not None
+            and c.market.event_id in exclude_events
+            and c.market.condition_id not in incumbents  # a calm sibling we quote stays
+        ):
             c.reasons.append("same event as a stuck market")
     try:
         # Measured separately so the few-trade new pools don't use up the replay budget.

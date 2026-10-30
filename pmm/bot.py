@@ -25,14 +25,14 @@ from collections import deque
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Any
+from typing import Any, NamedTuple
 
 from pmm.config import Settings
 from pmm.exchange import Exchange
 from pmm.journal import Journal
 from pmm.models import ONE, ZERO, Fill, Inventory, MarketInfo, Order
 from pmm.quoting import build_quotes, reconcile
-from pmm.rewards import adjusted_mid, competitor_scores, estimated_share, side_scores
+from pmm.rewards import adjusted_mid, competitor_scores, estimated_share, side_scores, strip_orders
 from pmm.risk import RiskManager
 from pmm.selector import RewardSmoother, scan, tagged_condition_ids
 
@@ -41,6 +41,32 @@ HEARTBEAT_SECONDS = 4.0
 SCORING_CHECK_SECONDS = 300.0
 MAX_CONSECUTIVE_ERRORS = 5
 TAG_CACHE_SECONDS = 3600.0
+STRIKE_MEMORY_SECONDS = 86400.0  # a stuck strike older than this is forgiven
+
+
+class GuardRef(NamedTuple):
+    """What the guard compares the live feed against for one quoted market."""
+
+    condition_id: str
+    mid: Decimal  # everyone else's top-of-book mid when we quoted
+    threshold: Decimal  # move that pulls the quotes
+    bid: Decimal | None  # everyone else's best bid / ask when we quoted
+    ask: Decimal | None
+    our_bid: Decimal | None  # our best bid / ask in YES terms
+    our_ask: Decimal | None
+
+    def others_mid(self, best_bid: Decimal, best_ask: Decimal) -> Decimal | None:
+        """Mid of everyone else's top of book, from a feed that may also show our orders.
+
+        Where our order is the best price the feed can't show what others quote behind
+        it, so that side keeps its price from our last pass. This also ignores the
+        moment between cancelling and replacing our own quotes.
+        """
+        bid = best_bid if self.our_bid is None or best_bid > self.our_bid else self.bid
+        ask = best_ask if self.our_ask is None or best_ask < self.our_ask else self.ask
+        if bid is None or ask is None:
+            return None
+        return (bid + ask) / 2
 
 
 class Bot:
@@ -69,9 +95,7 @@ class Bot:
         # last price we quoted per (asset, side): prices fills that settle after the
         # order already left the book
         self.last_quote: dict[tuple[str, str], Decimal] = {}
-        # yes asset -> (condition id, raw book mid when we last quoted, move that pulls
-        # the quotes), for the guard
-        self.quoted_mid: dict[str, tuple[str, Decimal, Decimal]] = {}
+        self.quoted_mid: dict[str, GuardRef] = {}  # yes asset -> what the guard watches
         self.guard_fired: dict[str, float] = {}  # condition id -> when the guard last pulled
         self.halted = False
         self.stopping = False
@@ -113,16 +137,27 @@ class Bot:
         self._last_select = self.clock()
         sel = self.s.selection
         now_ts = self.clock()
-        until = now_ts + sel.stuck_exclude_minutes * 60
+        window = sel.paused_window_minutes * 60
         for cid, market in self.markets.items():
-            if self.paused_fraction(cid) > sel.max_paused_fraction:
-                self._stuck_until[cid] = until
-                self.journal.save_stuck("market", cid, until)
+            # Paused time over the whole window, not a share of the passes seen so far:
+            # one 10-minute cooldown just after joining is not "stuck" (run H swapped out
+            # its best earner that way).
+            paused = self.paused_seconds(cid)
+            if paused > sel.max_paused_fraction * window:
+                self._stuck_until[cid] = self._exclude("market", cid, now_ts)
                 if market.event_id is not None:
-                    self._stuck_events[market.event_id] = until
-                    self.journal.save_stuck("event", market.event_id, until)
-                self.journal.event("stuck", cid, f"paused {self.paused_fraction(cid):.0%} of the window")
-                log.warning("swapping out %s: paused most of the time", market.question[:60])
+                    until = self._exclude("event", market.event_id, now_ts)
+                    previous = self._stuck_events.get(market.event_id, 0.0)
+                    self._stuck_events[market.event_id] = max(until, previous)
+                minutes = (self._stuck_until[cid] - now_ts) / 60
+                self.journal.event(
+                    "stuck", cid, f"paused {paused / 60:.0f} of the last {window / 60:.0f} min"
+                )
+                log.warning(
+                    "swapping out %s: paused most of the time (out for %.0f min)",
+                    market.question[:60],
+                    minutes,
+                )
         # Stuck markets stay out for a while, not just one rescan (they were re-picked otherwise).
         self._stuck_until = {c: t for c, t in self._stuck_until.items() if t > now_ts}
         self._stuck_events = {e: t for e, t in self._stuck_events.items() if t > now_ts}
@@ -148,6 +183,7 @@ class Bot:
                 exclude_events=frozenset(self._stuck_events),
                 quote_share=quote_share,
                 excluded_tagged=self._tagged[1],
+                own_orders=await self.ex.open_orders() if self.ex.live else None,
             )
         except Exception as error:
             log.warning("market scan failed, keeping current markets: %s", error)
@@ -186,6 +222,10 @@ class Bot:
             return
         books = await self.ex.books([m.yes_asset for m in (*markets.values(), *dust.values())])
         open_orders = await self.ex.open_orders()
+        # Live books include our own orders: price everything off what the others quote.
+        for market in (*markets.values(), *dust.values()):
+            if market.yes_asset in books:
+                books[market.yes_asset] = strip_orders(books[market.yes_asset], market, open_orders)
         cash = await self.ex.cash()
         inventories: dict[str, Inventory] = {}
         for cid, market in list(markets.items()):
@@ -277,8 +317,7 @@ class Bot:
             self.resting[cid] = kept
             for order in kept:
                 self.last_quote[(order.asset_id, order.side)] = order.price
-            raw_mid = book.mid or mid
-            self.quoted_mid[market.yes_asset] = (cid, raw_mid, self._guard_threshold(market, kept, raw_mid))
+            self.quoted_mid[market.yes_asset] = self._guard_ref(market, book, mid, kept)
             self._snapshot(ts, market, book, mid, kept, inventories[cid])
 
             await self._finish_exit_if_flat(cid, market, inventories[cid])
@@ -385,6 +424,25 @@ class Bot:
             log.info("resumed %s", market.question[:60])
         self._pause_reason[cid] = reason
 
+    def _exclude(self, kind: str, key: str, now_ts: float) -> float:
+        """Record a stuck strike; return when the exclusion ends. Repeats within a day
+        double it (run H: a Ben Gurion date market came back after 60 min and stalled again)."""
+        sel = self.s.selection
+        strikes = self.journal.add_strike(kind, key, now_ts, STRIKE_MEMORY_SECONDS)
+        minutes = min(sel.stuck_exclude_minutes * 2 ** (strikes - 1), sel.stuck_exclude_max_minutes)
+        until = now_ts + minutes * 60
+        self.journal.save_stuck(kind, key, until)
+        return until
+
+    def paused_seconds(self, cid: str) -> float:
+        """Seconds of the recent window this market spent paused (a pass counts until the next)."""
+        samples = list(self._pause_log.get(cid, ()))
+        return sum(
+            min(nxt - ts, 60.0)
+            for (ts, paused), (nxt, _) in zip(samples, samples[1:], strict=False)
+            if paused
+        )
+
     def paused_fraction(self, cid: str, min_samples: int = 30) -> float:
         """Share of recent passes this market spent paused (0 until there is enough history)."""
         samples = self._pause_log.get(cid)
@@ -433,7 +491,7 @@ class Bot:
         self, ts: float, market: MarketInfo, book: Any, mid: Decimal, resting: list[Order], inv: Inventory
     ) -> None:
         mine = side_scores(((o.asset_id, o.side, o.price, o.size) for o in resting), market, mid)
-        others = competitor_scores(book, market, mid, resting)
+        others = competitor_scores(book, market, mid)  # the book is already without our orders
         share = estimated_share(mine, others, float(mid))
         bids = [
             o.price if o.asset_id == market.yes_asset else ONE - o.price
@@ -544,8 +602,8 @@ class Bot:
                         event = await asyncio.wait_for(handle.__anext__(), timeout=15)
                     except TimeoutError:
                         continue
-                    for asset, mid in _event_mids(event):
-                        await self.on_tick(asset, mid)
+                    for asset, best_bid, best_ask in _event_tops(event):
+                        await self.on_tick(asset, best_bid, best_ask)
             except StopAsyncIteration:
                 pass
             except Exception as error:
@@ -578,13 +636,32 @@ class Bot:
         relative = min(distances) * Decimal(str(self.s.risk.guard_fraction))
         return max(market.tick, min(cap, relative))
 
-    async def on_tick(self, asset: str, mid: Decimal) -> None:
-        entry = self.quoted_mid.get(asset)
-        if entry is None:
+    def _guard_ref(self, market: MarketInfo, book: Any, mid: Decimal, resting: list[Order]) -> GuardRef:
+        """Snapshot of the others' top of book and our quotes, for the guard to compare against."""
+        bids, asks = [], []
+        for o in resting:
+            is_yes = o.asset_id == market.yes_asset
+            yes_price = o.price if is_yes else ONE - o.price
+            (bids if (o.side == "BUY") == is_yes else asks).append(yes_price)
+        raw_mid = book.mid or mid
+        return GuardRef(
+            market.condition_id,
+            raw_mid,
+            self._guard_threshold(market, resting, raw_mid),
+            book.best_bid,
+            book.best_ask,
+            max(bids) if bids else None,
+            min(asks) if asks else None,
+        )
+
+    async def on_tick(self, asset: str, best_bid: Decimal, best_ask: Decimal) -> None:
+        ref = self.quoted_mid.get(asset)
+        if ref is None:
             return
-        condition_id, quoted, threshold = entry
-        if abs(mid - quoted) < threshold:
+        mid = ref.others_mid(best_bid, best_ask)
+        if mid is None or abs(mid - ref.mid) < ref.threshold:
             return
+        condition_id, quoted = ref.condition_id, ref.mid
         market = self.markets.get(condition_id) or self.exiting.get(condition_id)
         self.quoted_mid.pop(asset, None)
         # Pull now, but leave the cooldown to the next pass's size-filtered mid: in thin
@@ -660,15 +737,15 @@ def _with_book(market: MarketInfo, book: Any) -> MarketInfo:
     return dataclasses.replace(market, tick=book.tick, min_order_size=book.min_order_size)
 
 
-def _event_mids(event: Any) -> list[tuple[str, Decimal]]:
-    """(asset, mid) pairs from a market stream event that carries top of book."""
+def _event_tops(event: Any) -> list[tuple[str, Decimal, Decimal]]:
+    """(asset, best bid, best ask) from a market stream event that carries top of book."""
     payload = getattr(event, "payload", None)
     kind = getattr(event, "type", None)
     if kind == "best_bid_ask" and payload.best_bid is not None and payload.best_ask is not None:
-        return [(str(payload.asset_id), (payload.best_bid + payload.best_ask) / 2)]
+        return [(str(payload.asset_id), payload.best_bid, payload.best_ask)]
     if kind == "price_change":
         return [
-            (str(change.asset_id), (change.best_bid + change.best_ask) / 2)
+            (str(change.asset_id), change.best_bid, change.best_ask)
             for change in payload.price_changes
             if change.best_bid is not None and change.best_ask is not None
         ]

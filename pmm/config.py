@@ -104,6 +104,7 @@ class SelectionSettings:
     max_paused_fraction: float = 0.5  # drop a market paused more than this share of the window...
     paused_window_minutes: float = 30  # ...measured over this many minutes, at the next rescan
     stuck_exclude_minutes: float = 60  # keep a stuck market (and its event's siblings) out this long
+    stuck_exclude_max_minutes: float = 720  # repeats double the exclusion, up to this
     # Expected reward x the share of time a market actually quotes. Markets we have history for use
     # it; uncontested ones without history use this prior (run E: they were paused 63-78% of the
     # time, contested ones 0-2%).

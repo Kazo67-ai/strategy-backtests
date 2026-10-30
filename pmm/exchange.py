@@ -18,6 +18,7 @@ from typing import Any, Protocol
 from pmm.config import Secrets
 from pmm.fills import Print, print_from_trade, reaches, yes_terms
 from pmm.models import ONE, ZERO, Book, DesiredOrder, Inventory, Level, MarketInfo, Order
+from pmm.rewards import overlay_orders
 
 log = logging.getLogger(__name__)
 BASE_UNITS = Decimal(10) ** 6  # pUSD and outcome tokens have 6 decimals
@@ -276,7 +277,16 @@ class PaperExchange:
         books = await fetch_books(self.client, asset_ids)
         await self.poll_prints()
         self.apply_books(books)
-        return books
+        return {asset: self._with_own_orders(asset, book) for asset, book in books.items()}
+
+    def _with_own_orders(self, asset: str, book: Book) -> Book:
+        """Show our paper orders in the book, as a live book would, so the bot's own-order
+        handling runs in paper too."""
+        market = self._markets.get(asset)
+        if market is None:
+            return book
+        mine = [o for o in self._orders.values() if o.asset_id in (market.yes_asset, market.no_asset)]
+        return overlay_orders(book, market, mine)
 
     async def poll_prints(self) -> None:
         """Fetch the newest real taker trades of every registered market and fill against them."""

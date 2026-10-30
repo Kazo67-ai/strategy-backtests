@@ -75,9 +75,11 @@ def test_volatility_pulls_quotes(setup):
 def test_guard_cancels_on_websocket_jump(setup):
     bot, client, exchange, journal, clock = setup
     run(bot.step())
-    run(bot.on_tick(YES, D("0.50")))
+    run(bot.on_tick(YES, D("0.49"), D("0.51")))
     assert run(exchange.open_orders())
-    run(bot.on_tick(YES, D("0.54")))
+    run(bot.on_tick(YES, D("0.49"), D("0.50")))  # the others' ask drops a cent: mid -0.5c
+    assert run(exchange.open_orders())
+    run(bot.on_tick(YES, D("0.44"), D("0.46")))  # mid 0.50 -> 0.475
     assert run(exchange.open_orders()) == []
     # the REST book did not move (dust flashed through top of book): requote next pass
     assert not bot.risk.cooling_down(CID, clock.t)
@@ -232,20 +234,21 @@ def test_per_market_band_is_used_for_quoting(setup):
 def test_guard_fires_before_the_price_reaches_our_orders(setup):
     bot, client, exchange, journal, clock = setup
     run(bot.step())
-    _, quoted, threshold = bot.quoted_mid[YES]
+    ref = bot.quoted_mid[YES]
+    quoted, threshold = ref.mid, ref.threshold
     bid = max(o.price for o in run(exchange.open_orders()) if o.asset_id == YES)
     assert threshold < quoted - bid  # fires before the mid reaches our bid
     assert threshold < D("0.03")  # tighter than the old fixed 3c
-    run(bot.on_tick(YES, quoted - threshold / 2))
+    run(bot.on_tick(YES, ref.bid, ref.ask - threshold))  # others' mid moves threshold / 2
     assert run(exchange.open_orders())  # small wiggle: quotes stay
-    run(bot.on_tick(YES, quoted - threshold))
+    run(bot.on_tick(YES, ref.bid, ref.ask - 2 * threshold))  # ... and a full threshold
     assert run(exchange.open_orders()) == []  # pulled before the bid could fill
 
 
 def test_pauses_are_logged_even_without_open_orders_and_resume(setup):
     bot, client, exchange, journal, clock = setup
     run(bot.step())
-    run(bot.on_tick(YES, D("0.45")))  # guard cancels everything first
+    run(bot.on_tick(YES, D("0.44"), D("0.46")))  # guard cancels everything first
     assert run(exchange.open_orders()) == []
     bot.risk.start_cooldown(CID, clock.t)
     clock.t += 10
@@ -263,9 +266,11 @@ def test_stuck_markets_are_swapped_out_at_the_next_rescan(setup, monkeypatch):
     import pmm.bot as botmod
 
     bot, client, exchange, journal, clock = setup
-    for i in range(40):  # 40 passes, 30 of them paused
+    for i in range(181):  # a full 30-min window, three passes in four paused
         bot._note_pause(CID, clock.t + i * 10, "price moving" if i % 4 else None, market())
-    assert bot.paused_fraction(CID) == pytest.approx(0.75)
+    clock.t += 1800
+    assert bot.paused_fraction(CID) == pytest.approx(0.75, abs=0.01)
+    assert bot.paused_seconds(CID) > 900
     seen = {}
 
     async def fake_scan(*args, **kwargs):
@@ -303,7 +308,7 @@ def test_stuck_markets_and_their_event_stay_excluded_for_a_while(setup, monkeypa
 
     bot, client, exchange, journal, clock = setup
     bot.markets = {CID: replace(market(), event_id="ev1")}
-    for i in range(40):
+    for i in range(181):
         bot._note_pause(CID, clock.t + i * 10, "price moving", market())
     calls = []
 
@@ -412,3 +417,74 @@ def test_stuck_exclusions_survive_a_restart(setup):
     again = Bot(bot.s, exchange, client, journal, clock=clock)
     assert again._stuck_until == {CID: clock.t + 600}
     assert again._stuck_events == {"ev1": clock.t + 600}
+
+
+def test_one_cooldown_right_after_joining_is_not_stuck(setup, monkeypatch):
+    import pmm.bot as botmod
+
+    bot, client, exchange, journal, clock = setup
+    for i in range(61):  # joined 10 min ago, paused 9 of them: one ordinary cooldown
+        bot._note_pause(CID, clock.t + i * 10, "price moving" if 2 < i < 57 else None, market())
+    clock.t += 600
+    assert bot.paused_fraction(CID) > 0.5  # the old rule swapped this out (run H)
+    seen = {}
+
+    async def fake_scan(*args, **kwargs):
+        seen.update(kwargs)
+        return [], []
+
+    monkeypatch.setattr(botmod, "scan", fake_scan)
+    run(bot.select_markets())
+    assert CID not in seen["exclude"] and CID in seen["incumbents"]
+
+
+def test_repeat_offenders_stay_out_longer(setup, monkeypatch):
+    from dataclasses import replace
+
+    import pmm.bot as botmod
+
+    async def fake_scan(*args, **kwargs):
+        return [], []
+
+    monkeypatch.setattr(botmod, "scan", fake_scan)
+    bot, client, exchange, journal, clock = setup
+    lengths = []
+    for _ in range(3):
+        bot.set_markets([replace(market(), event_id="e1")])
+        bot._pause_log.clear()
+        for i in range(181):
+            bot._note_pause(CID, clock.t + i * 10, "price moving", market())
+        clock.t += 1800
+        run(bot.select_markets())
+        lengths.append(round((bot._stuck_until[CID] - clock.t) / 60))
+        assert bot._stuck_events["e1"] == bot._stuck_until[CID]
+        clock.t += 60
+    assert lengths == [60, 120, 240]
+
+
+def test_own_orders_in_the_book_do_not_drag_the_mid(setup):
+    """Alone in a wide book, our quotes are the top of book. With an inventory skew the
+    quotes moved, the mid followed them, and the quotes walked a tick every pass."""
+    bot, client, exchange, journal, clock = setup
+    client.books[YES] = book(bids=(("0.40", 100),), asks=(("0.60", 100),))
+    run(bot.step())
+    exchange._tokens = {YES: D(20)}  # long one clip: skew one tick down
+    asks = []
+    for _ in range(5):
+        clock.t += 10
+        run(bot.step())
+        asks.append(min(o.price for o in run(exchange.open_orders()) if o.side == "SELL"))
+    assert asks == [D("0.51")] * 5
+    assert not journal.rows("SELECT kind FROM events WHERE kind = 'pause'")
+
+
+def test_guard_reads_a_feed_that_shows_our_own_orders(setup):
+    bot, client, exchange, journal, clock = setup
+    client.books[YES] = book(bids=(("0.40", 100),), asks=(("0.60", 100),))
+    run(bot.step())  # alone: our 0.48 / 0.52 are the live top of book
+    run(bot.on_tick(YES, D("0.48"), D("0.52")))  # the feed shows our own quotes
+    assert run(exchange.open_orders())
+    run(bot.on_tick(YES, D("0.40"), D("0.52")))  # between cancelling and replacing our bid
+    assert run(exchange.open_orders())
+    run(bot.on_tick(YES, D("0.48"), D("0.49")))  # someone offers inside our ask
+    assert run(exchange.open_orders()) == []
