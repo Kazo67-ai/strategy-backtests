@@ -1,4 +1,4 @@
-# HANDOFF: Polymarket market maker (~€100), state as of 2026-10-30 14:15 UTC
+# HANDOFF: Polymarket market maker (~€100), state as of 2026-10-30 14:50 UTC
 
 Read this first. It supersedes `research/BRIEFING.md` (written at 02:00 UTC the same day).
 Details live in the files linked below.
@@ -498,6 +498,31 @@ trading +$0.80 realized, est. total +$1.59, 2 fills.
   - The ECB market showed it: $16.55/day in the smoothed ranking while the live book said about $2/day.
 - **Daytime earns less than night:** run K made about $1.60/hour of estimated rewards, and run H about $1.50/hour at
   night, but run J only about $1/hour. Don't extrapolate any single hour.
+
+**Run L** (5 min) found a paper engine bug (commit c1b3a4d):
+- A bid at 0.25 appeared over our 0.247 ask. Live, the exchange fills that at once. In paper, the WebSocket guard
+  cancelled the order first, which made paper faster than the exchange.
+- Now `PaperExchange.cross_top` fills crossed orders before the guard pulls (a no-op live).
+- A flash order that lasted about 10 s also caused a 10-min volatility pause. That is W2 (fixed 3¢ rule), worst in
+  wide books. Not changed.
+
+**Run M** (28 min; est. rewards $1.47, trading −$5.50, est. total −$4.03, 4 fills). It found the worst bug of the day
+(commit ef908e4):
+- **The trade:** the bot sniped a 5-min-old pool on a brand-new market (Trump approval ≥ 39.0 on Nov 6) with book
+  0.01/0.99 and no trades ever.
+  - The "mid" read 0.50, so we bid 0.47.
+  - Traders arrived at 0.21/0.27, our bid was hit about 23¢ above the price, and the position marked −$4.60.
+- **Fix:** `selector.no_price(book, risk.max_touch_spread=0.2)` flags a market that never traded (`book.last_trade` is
+  None) and whose others' bid and ask are more than 20¢ apart. The bot pauses it and the selector rejects it, snipes
+  included.
+  - A blanket 20¢ rule would have removed 35–65% of the night runs' estimated rewards. Wide books in markets that
+    did trade (Brazil courts, Ben Gurion, Phantom Blade) have a price and keep quoting.
+- **Other fills:**
+  - SNB "increase" was hit at 0.36 before a move to 0.32 (−$0.80): ordinary adverse selection.
+  - Shas was bought at 0.37 (mid 0.405); the late-fill fix journaled it at its real trade time.
+- **Switching (scanner section 4, 3 scans):** picks $66/day, bot $68/day. At the 14:23 scan the picks paid $47 against
+  $96 promised, while the bot's set paid $63. Holding was right.
+- The report's "bot's own estimate" column is now time-weighted (commit 07710a7).
 
 ## 7. Next steps (in order)
 
