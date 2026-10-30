@@ -86,8 +86,11 @@ class Bot:
         # markets we left holding shares too few to sell (under the min order size): not
         # quoted, but still valued, so equity and the daily loss limit stay honest
         self.dust: dict[str, MarketInfo] = {}
-        self._stuck_until: dict[str, float] = {}  # condition id -> excluded until (clock)
-        self._stuck_events: dict[str, float] = {}  # event id -> excluded until (clock)
+        # stuck exclusions survive restarts through the journal
+        self._stuck_until: dict[str, float] = journal.load_stuck("market", clock())
+        self._stuck_events: dict[str, float] = journal.load_stuck("event", clock())
+        self.planned_capital: dict[str, Decimal] = {}  # condition id -> cash chosen for it
+        self._asset_info: dict[str, tuple[str, str]] = {}  # asset id -> (condition id, outcome)
         self._tagged: tuple[float, frozenset[str]] | None = None  # (fetched at, excluded-tag ids)
 
     # --- market set ----------------------------------------------------------------
@@ -98,6 +101,7 @@ class Bot:
             if condition_id not in wanted:
                 self.exiting[condition_id] = market
         for condition_id, market in wanted.items():
+            self._remember_assets(market)
             self.exiting.pop(condition_id, None)
             self.journal.market(market)
             register = getattr(self.ex, "register", None)
@@ -113,8 +117,10 @@ class Bot:
         for cid, market in self.markets.items():
             if self.paused_fraction(cid) > sel.max_paused_fraction:
                 self._stuck_until[cid] = until
+                self.journal.save_stuck("market", cid, until)
                 if market.event_id is not None:
                     self._stuck_events[market.event_id] = until
+                    self.journal.save_stuck("event", market.event_id, until)
                 self.journal.event("stuck", cid, f"paused {self.paused_fraction(cid):.0%} of the window")
                 log.warning("swapping out %s: paused most of the time", market.question[:60])
         # Stuck markets stay out for a while, not just one rescan (they were re-picked otherwise).
@@ -166,6 +172,7 @@ class Bot:
                 c.expected_daily,
                 c.capital,
             )
+        self.planned_capital = {c.market.condition_id: c.capital for c in chosen}
         self.set_markets([c.market for c in chosen])
 
     # --- one quoting pass ----------------------------------------------------------
@@ -188,21 +195,28 @@ class Bot:
                 log.warning("skipping %s this pass, balance lookup failed: %s", cid, error)
                 del markets[cid]
 
+        exact = await self._exact_fills()
+        resting_mid = dict(self.last_mid)  # the mid while the filled orders were resting
         mids: dict[str, Decimal] = {}
         for cid, market in markets.items():
             book = books.get(market.yes_asset)
             mid = adjusted_mid(book, market.reward_min_size) if book else None
-            self._record_fills(market, inventories[cid], self.last_mid.get(cid, mid), ts)
+            if exact is None:  # no exact fill feed: infer fills from balance changes
+                self._record_fills(market, inventories[cid], self.last_mid.get(cid, mid), ts)
+            else:
+                self.last_inventory[cid] = inventories[cid]
             if mid is not None:
                 mids[cid] = mid
                 self.last_mid[cid] = mid
+        if exact:
+            self._journal_exact_fills(exact, resting_mid)
 
         exposure = sum(
             (inv.exposure(mids.get(cid, Decimal("0.5"))) for cid, inv in inventories.items()), ZERO
         )
         inventory_full = exposure >= self.s.capital.max_total_inventory_usd
         buy_budget = cash * Decimal(str(1 - self.s.capital.reserve_fraction))
-        per_market = buy_budget / max(len(self.markets), 1)
+        budgets = self._budgets(buy_budget)
 
         for cid, market in markets.items():
             book = books.get(market.yes_asset)
@@ -225,6 +239,7 @@ class Bot:
                     log.info("pulled quotes on %s: %s", market.question[:60], reason)
                 self.resting[cid] = []
                 self.quoted_mid.pop(market.yes_asset, None)
+                await self._finish_exit_if_flat(cid, market, inventories[cid])
                 if book is not None and mid is not None:  # keep paused markets visible
                     self.journal.snapshot(
                         ts,
@@ -243,7 +258,12 @@ class Bot:
             market = _with_book(market, book)
             exit_only = cid in self.exiting or inventory_full
             desired = build_quotes(
-                market, book, inventories[cid], self._params_for(market), per_market, exit_only=exit_only
+                market,
+                book,
+                inventories[cid],
+                self._params_for(market),
+                budgets.get(cid, ZERO),
+                exit_only=exit_only,
             )
             cancel_ids, to_place = reconcile(desired, mine, book.tick, self.s.quoting.requote_ticks)
             await self.ex.cancel(cancel_ids)
@@ -261,14 +281,7 @@ class Bot:
             self.quoted_mid[market.yes_asset] = (cid, raw_mid, self._guard_threshold(market, kept, raw_mid))
             self._snapshot(ts, market, book, mid, kept, inventories[cid])
 
-            inv = inventories[cid]
-            if cid in self.exiting and inv.yes < market.min_order_size and inv.no < market.min_order_size:
-                await self.ex.cancel_market(market)
-                self.exiting.pop(cid, None)
-                self.quoted_mid.pop(market.yes_asset, None)
-                self.journal.event("exited", cid)
-                if inv.yes > 0 or inv.no > 0:
-                    self.dust[cid] = market
+            await self._finish_exit_if_flat(cid, market, inventories[cid])
 
         inventory_value = sum((inventories[cid].value(mids[cid]) for cid in markets if cid in mids), ZERO)
         inventory_value += await self._dust_value(dust, books)
@@ -279,6 +292,62 @@ class Bot:
             self.halted = True
             await self.ex.cancel_all()
         self.journal.commit()
+
+    async def _finish_exit_if_flat(self, cid: str, market: MarketInfo, inv: Inventory) -> None:
+        """Stop tracking a market we're leaving once nothing sellable is left (paused or not)."""
+        if cid not in self.exiting or inv.yes >= market.min_order_size or inv.no >= market.min_order_size:
+            return
+        await self.ex.cancel_market(market)
+        self.exiting.pop(cid, None)
+        self.quoted_mid.pop(market.yes_asset, None)
+        self.journal.event("exited", cid)
+        if inv.yes > 0 or inv.no > 0:
+            self.dust[cid] = market
+
+    def _budgets(self, buy_budget: Decimal) -> dict[str, Decimal]:
+        """Cash each quoted market may lock in BUY orders.
+
+        Each market gets the capital it was chosen with (+10% for requotes), scaled down if
+        the total no longer fits. An equal split starved markets with a large min size into
+        one-sided quotes (run G: 57% of passes).
+        """
+        wanted = {cid: self.planned_capital.get(cid) for cid in self.markets}
+        planned = {cid: v * Decimal("1.1") for cid, v in wanted.items() if v}
+        total = sum(planned.values(), ZERO)
+        scale = min(ONE, buy_budget / total) if total > 0 else ONE
+        budgets = {cid: v * scale for cid, v in planned.items()}
+        others = [cid for cid in self.markets if cid not in planned]
+        if others:
+            leftover = max(ZERO, buy_budget - sum(budgets.values(), ZERO))
+            budgets.update({cid: leftover / len(others) for cid in others})
+        return budgets
+
+    def _remember_assets(self, market: MarketInfo) -> None:
+        self._asset_info[market.yes_asset] = (market.condition_id, "YES")
+        self._asset_info[market.no_asset] = (market.condition_id, "NO")
+
+    async def _exact_fills(self) -> list[tuple[str, str, Decimal, Decimal, float]] | None:
+        """Exact fills from the exchange, or None to fall back to balance inference."""
+        drain = getattr(self.ex, "drain_fills", None)
+        if drain is None:
+            return None
+        try:
+            return await drain()
+        except Exception as error:
+            log.debug("exact fill feed failed, inferring from balances: %s", error)
+            return None
+
+    def _journal_exact_fills(
+        self, fills: list[tuple[str, str, Decimal, Decimal, float]], mids: dict[str, Decimal]
+    ) -> None:
+        for asset, side, price, size, ts in fills:
+            cid, outcome = self._asset_info.get(asset, ("", ""))
+            if not cid:
+                self.journal.event("unexplained_balance_change", None, f"fill on unknown asset {asset}")
+                continue
+            mid = mids.get(cid, self.last_mid.get(cid))
+            self.journal.fill(Fill(cid, asset, side, price, size, mid, ts, outcome))
+            log.info("fill: %s %s %s @ %s (mid %s)", side, size, outcome, price, mid)
 
     async def _dust_value(self, dust: dict[str, MarketInfo], books: dict[str, Any]) -> Decimal:
         """Mark leftover dust at the current mid; forget it once it's gone (merged, redeemed)."""
@@ -403,6 +472,7 @@ class Bot:
             log.warning("could not list held positions: %s", error)
             return
         for market in markets:
+            self._remember_assets(market)
             if market.condition_id not in self.markets:
                 self.exiting[market.condition_id] = market
                 self.journal.market(market)

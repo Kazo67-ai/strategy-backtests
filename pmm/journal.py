@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS rewards (
     date TEXT, condition_id TEXT, earnings REAL, PRIMARY KEY (date, condition_id)
 );
 CREATE TABLE IF NOT EXISTS events (ts REAL, kind TEXT, condition_id TEXT, detail TEXT);
+CREATE TABLE IF NOT EXISTS stuck (kind TEXT, key TEXT, until REAL, PRIMARY KEY (kind, key));
 """
 
 
@@ -89,6 +90,13 @@ class Journal:
 
     def event(self, kind: str, condition_id: str | None = None, detail: str = "") -> None:
         self.db.execute("INSERT INTO events VALUES (?, ?, ?, ?)", (time.time(), kind, condition_id, detail))
+
+    def save_stuck(self, kind: str, key: str, until: float) -> None:
+        self.db.execute("INSERT OR REPLACE INTO stuck VALUES (?, ?, ?)", (kind, key, until))
+
+    def load_stuck(self, kind: str, now: float) -> dict[str, float]:
+        """Exclusions still running, so a restart doesn't forget stuck markets."""
+        return dict(self.db.execute("SELECT key, until FROM stuck WHERE kind = ? AND until > ?", (kind, now)))
 
     def commit(self) -> None:
         self.db.commit()

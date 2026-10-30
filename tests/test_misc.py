@@ -130,3 +130,24 @@ def test_trade_replay_reports_daily_net():
     assert res.daily_net[0] == pytest.approx(0.0)
     assert res.daily_net[1] == pytest.approx(20 * (0.50 - 0.48))
     assert sum(res.daily_net) == pytest.approx(res.reward + res.trading_pnl)
+
+
+def test_relative_guard_in_the_replay_pulls_earlier_than_a_fixed_3c():
+    from pmm.fills import print_from_trade
+
+    mids = [(60.0 * i, 0.50) for i in range(10)] + [(60.0 * i, 0.475) for i in range(10, 20)]
+    prints = [
+        print_from_trade(asset_id="1", side="SELL", price=0.475, size=50, ts=60.0 * 9 + 30, yes_asset="1")
+    ]
+    common = dict(
+        max_spread=0.045,
+        tick=0.005,
+        min_size=20,
+        min_order_size=5,
+        daily_rate=0.0,
+        others_q=0.0,
+        band_fraction=0.4,
+    )
+    fixed = sim.replay_trades(mids, prints, guard_move=0.03, **common)
+    relative = sim.replay_trades(mids, prints, guard_move=0.03, guard_fraction=0.7, **common)
+    assert relative.fills <= fixed.fills

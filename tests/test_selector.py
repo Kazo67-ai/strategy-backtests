@@ -268,3 +268,13 @@ def test_tournament_round_questions_are_excluded_by_keyword():
         reward_market(question="Will Genie Bouchard advance to the Quarterfinals in Women's Singles?"), NOW
     )
     assert any("excluded keyword" in r for r in prefilter(m, D("0.5"), s, NOW))
+
+
+def test_candidates_the_replay_did_not_reach_carry_the_unmeasured_cost():
+    s = Settings()
+    s.selection.measure_limit = 0  # nothing replayed
+    client = FakeClient({YES: book(bids=(("0.49", 30),), asks=(("0.51", 30),))}, [reward_market()])
+    _, evaluated = asyncio.run(scan(client, s, D(110)))
+    priced = [c for c in evaluated if c.mid is not None]
+    assert priced and all(c.trading_daily == -s.selection.unmeasured_cost_per_day for c in priced)
+    assert not any(c.measured for c in priced)

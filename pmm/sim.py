@@ -123,6 +123,7 @@ def replay_trades(
     vol_window_minutes: int = 2,
     cooldown_seconds: float = 600.0,
     guard_move: float = math.inf,
+    guard_fraction: float | None = None,
     max_one_day_change: float = math.inf,
     fill_log: list | None = None,
 ) -> TradeReplayResult:
@@ -206,7 +207,15 @@ def replay_trades(
         q2 = sum(order_score(max_spread, ask - mid, s) for _, s in ask_orders if s >= min_size)
         mine = q_min(q1, q2, mid)
         jump = mids[k + 1][1] - mid if k + 1 < len(mids) else 0.0
-        guard_armed = abs(jump) >= guard_move
+        # Like the bot: the guard fires at guard_fraction of the way to our nearest quote,
+        # never later than guard_move (None keeps the old fixed threshold).
+        threshold = guard_move
+        if guard_fraction is not None and bid < ask:
+            nearest = (
+                min(d for d in (mid - bid, ask - mid) if d > 0) if max(mid - bid, ask - mid) > 0 else tick
+            )
+            threshold = min(guard_move, max(tick, guard_fraction * nearest))
+        guard_armed = abs(jump) >= threshold
         alive_until = end
         while j < len(prints) and prints[j].ts < ts:
             j += 1
@@ -244,7 +253,7 @@ def replay_trades(
                     markout += mark
                     if fill_log is not None:
                         fill_log.append((p.ts, side, price, take, mark))
-            if guard_armed and (p.yes_price - mid) * math.copysign(1, jump) >= guard_move:
+            if guard_armed and (p.yes_price - mid) * math.copysign(1, jump) >= threshold:
                 alive_until = p.ts
         if mine > 0:
             reward += mine / (mine + others_q) * daily_rate * (alive_until - ts) / 86400

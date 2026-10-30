@@ -132,3 +132,26 @@ def test_best_priced_order_fills_first():
     run(ex.books([YES]))
     left = {o.price: o.size for o in run(ex.open_orders())}
     assert left == {D("0.55"): D(15)}
+
+
+def test_late_print_cannot_overdraw_cash_reused_by_a_replacement_order():
+    import asyncio
+    from decimal import Decimal as D
+
+    from pmm.exchange import PaperExchange
+    from pmm.fills import print_from_trade
+    from pmm.models import DesiredOrder
+    from tests.fakes import NO, YES, FakeClient, book, market
+
+    m = market()
+    clock = {"t": 1000.0}
+    ex = PaperExchange(FakeClient({YES: book()}), D(10), clock=lambda: clock["t"])
+    ex.register(m)
+    ex.apply_books({YES: book()})
+    first = asyncio.run(ex.place(DesiredOrder(YES, "BUY", D("0.48"), D(20))))  # $9.60
+    clock["t"] += 5
+    asyncio.run(ex.cancel([first]))
+    asyncio.run(ex.place(DesiredOrder(NO, "BUY", D("0.48"), D(20))))  # reuses the cash
+    late = print_from_trade(asset_id=YES, side="SELL", price=0.48, size=20, ts=1002.0, yes_asset=YES)
+    ex.apply_prints(m, [late])
+    assert asyncio.run(ex.cash()) >= 0  # the cancelled order may only fill with free cash

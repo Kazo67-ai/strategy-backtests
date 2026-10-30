@@ -167,6 +167,7 @@ def test_deselected_market_only_unwinds(setup):
 
 def test_fill_that_settles_late_is_priced_from_the_last_quote(setup):
     bot, client, exchange, journal, clock = setup
+    exchange.drain_fills = None  # an exchange without an exact fill feed: infer from balances
     run(bot.step())
     bot.resting = {CID: []}  # the order already left the book when the balance moved
     exchange._tokens = {YES: D(20)}
@@ -365,3 +366,49 @@ def test_dropped_incumbents_are_logged_with_the_reason(setup, monkeypatch):
     assert journal.rows("SELECT kind, detail FROM events WHERE kind = 'dropped'") == [
         ("dropped", "book 5.0x wider than the reward band")
     ]
+
+
+def test_each_market_gets_the_cash_it_was_chosen_with(setup):
+    bot, client, exchange, journal, clock = setup
+    big = market(condition_id="big", yes_asset="b1", no_asset="b2")
+    bot.markets = {CID: market(), "big": big}
+    bot.planned_capital = {CID: D(18), "big": D(46)}
+    budgets = bot._budgets(D(88))
+    assert budgets["big"] == pytest.approx(D("50.6"))  # 46 + 10%, not an equal $44 split
+    assert budgets[CID] == pytest.approx(D("19.8"))
+    squeezed = bot._budgets(D(32))  # less cash than planned: scaled, still proportional
+    assert squeezed["big"] / squeezed[CID] == pytest.approx(D(46) / D(18))
+
+
+def test_a_paused_market_being_left_still_finishes_its_exit(setup):
+    bot, client, exchange, journal, clock = setup
+    run(bot.step())
+    bot.set_markets([])  # deselected while it can't quote
+    bot.risk.start_cooldown(CID, clock.t)
+    clock.t += 10
+    run(bot.step())
+    assert CID not in bot.exiting
+    assert ("exited",) in journal.rows("SELECT kind FROM events")
+
+
+def test_exact_fills_are_priced_at_the_order_that_filled(setup):
+    bot, client, exchange, journal, clock = setup
+    run(bot.step())  # bid 0.48 resting on the paper exchange
+    bot.resting[CID] = [o for o in bot.resting[CID]]  # the bot's view...
+    bot.last_quote = {k: D("0.47") for k in bot.last_quote}  # ...was requoted meanwhile
+    client.books[YES] = book(bids=(("0.47", 100),), asks=(("0.48", 100),))
+    clock.t += 10
+    run(bot.step())
+    assert journal.rows("SELECT side, price FROM fills") == [("BUY", 0.48)]
+
+
+def test_stuck_exclusions_survive_a_restart(setup):
+    from pmm.bot import Bot
+
+    bot, client, exchange, journal, clock = setup
+    journal.save_stuck("market", CID, clock.t + 600)
+    journal.save_stuck("event", "ev1", clock.t + 600)
+    journal.save_stuck("market", "old", clock.t - 1)  # already expired
+    again = Bot(bot.s, exchange, client, journal, clock=clock)
+    assert again._stuck_until == {CID: clock.t + 600}
+    assert again._stuck_events == {"ev1": clock.t + 600}

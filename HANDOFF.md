@@ -1,4 +1,4 @@
-# HANDOFF: Polymarket market maker (~€100), state as of 2026-10-30 01:35 UTC
+# HANDOFF: Polymarket market maker (~€100), state as of 2026-10-30 02:15 UTC
 
 Read this first. It supersedes `research/BRIEFING.md` (written at 02:00 UTC the same day).
 Details live in the files linked below.
@@ -365,6 +365,32 @@ The bot rescans every 10 minutes:
     - dust valuation;
     - the stuck/pause logic;
     - the retry path.
+
+- **All open bugs fixed** (user request, 2026-10-30 ~02:15 UTC; 130 tests, lint clean):
+  - **N1, budget split:** `Bot._budgets()` gives each market the capital it was chosen with (+10% headroom),
+    scaled down proportionally if cash shrank. Unplanned markets share the leftover. `Bot.planned_capital` is set at
+    each rescan.
+  - **N2, unmeasured looked free:** stuck and event exclusions are applied *before* `measure_costs`. Every eligible
+    candidate the replay didn't reach is charged `unmeasured_cost_per_day`.
+  - **N3, paper late fills:** a late print on a cancelled order only fills what free cash or shares allow
+    (`PaperExchange._free_for`).
+  - **N4, paused exits:** `_finish_exit_if_flat()` also runs on paused passes, so leaving markets no longer linger
+    as PAUSED.
+  - **B3, fill prices:** exchanges expose `drain_fills()` with the exact (asset, side, price, size, ts) of each
+    fill, and the bot journals those, stamped with the mid while the order rested.
+    - Paper: from `PaperExchange._fill`.
+    - Live: `LiveExchange.drain_fills()` reads `list_account_trades()` and keeps our maker legs
+      (`parse_maker_fills`, matching `maker_orders[].maker_address` to our wallet, deduplicated by trade id, only
+      trades after start). **This is untested against a real account**, since we can't trade from here; verify it
+      on the first live day.
+    - Balance-change inference stays as the fallback when no exact feed is available.
+  - **L1, stuck memory:** the journal has a `stuck` table (`save_stuck` / `load_stuck`), so exclusions survive
+    restarts on the same journal.
+  - **Replay guard:** `sim.replay_trades(guard_fraction=...)` mirrors the bot's relative guard, and `measure_costs`
+    passes `risk.guard_fraction`.
+  - **Still weaknesses, by decision:** W2 (fixed 3¢ volatility pause), W3 (rescans block quoting), W5 (tick rounding).
+- **Run G** stopped at about 02:15 UTC: about $1.9 estimated after 77 min, 1 fill (+$0.25 trading). Run H runs on the
+  fixed code.
 
 ## 7. Next steps (in order)
 

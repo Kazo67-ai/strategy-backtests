@@ -418,6 +418,12 @@ async def scan(
             evaluated.append(Candidate(market, reasons=["no order book"]))
             continue
         evaluated.append(evaluate(market, book, settings, deployable))
+    # Exclusions first, so excluded markets don't use up the trade-replay budget.
+    for c in evaluated:
+        if c.market.condition_id in exclude:
+            c.reasons.append("paused most of the recent window (stuck)")
+        elif c.market.event_id is not None and c.market.event_id in exclude_events:
+            c.reasons.append("same event as a stuck market")
     try:
         # Measured separately so the few-trade new pools don't use up the replay budget.
         eligible = [c for c in evaluated if c.eligible]
@@ -425,14 +431,14 @@ async def scan(
         await measure_costs(client, [c for c in eligible if c.market.snipe], settings)
     except Exception as error:  # selection still works on reward estimates alone
         log.warning("trade-tape cost measurement failed: %s", error)
+    # Candidates the replay didn't reach are unmeasured, not free: charge them the prior so
+    # they can't outrank measured markets by simply having no cost on record.
+    for c in evaluated:
+        if c.eligible and c.mid is not None and c.trading_daily is None:
+            c.trading_daily, c.measured = -settings.selection.unmeasured_cost_per_day, False
     if smoother is not None:
         smoother.apply(evaluated)
     apply_quote_share(evaluated, settings, quote_share or {})
-    for c in evaluated:
-        if c.market.condition_id in exclude:
-            c.reasons.append("paused most of the recent window (stuck)")
-        elif c.market.event_id is not None and c.market.event_id in exclude_events:
-            c.reasons.append("same event as a stuck market")
     chosen = choose([c for c in evaluated if c.mid is not None], settings, deployable, incumbents)
     return [await enrich(client, c) for c in chosen], evaluated
 
@@ -482,6 +488,7 @@ async def measure_costs(
                 vol_move_limit=r.vol_move_limit,
                 cooldown_seconds=r.cooldown_seconds,
                 guard_move=r.guard_move,
+                guard_fraction=r.guard_fraction,
                 max_one_day_change=sel.max_one_day_change,
             )
             trading = res.trading_pnl / res.days if res.days > 0 else 0.0
