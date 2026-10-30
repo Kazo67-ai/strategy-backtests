@@ -1,4 +1,4 @@
-# HANDOFF: Polymarket market maker (~€100), state as of 2026-10-30 04:10 UTC
+# HANDOFF: Polymarket market maker (~€100), state as of 2026-10-30 14:15 UTC
 
 Read this first. It supersedes `research/BRIEFING.md` (written at 02:00 UTC the same day).
 Details live in the files linked below.
@@ -424,14 +424,88 @@ The bot rescans every 10 minutes:
     - Proposed A/B paper test, waiting for the user's go: 5-min rescan + 10% margin vs current settings, run side by
       side. S1 could ride along as a third arm.
 
+### Runs I–L (2026-10-30, daytime from 13:17 UTC): fixes, then a side scanner
+
+The user asked to fix what needed fixing, rerun, watch the markets with a side scanner, report every 5 min, and fix
+any bugs found. Each run below started fresh (new `data/<run>/` folder, new paper account).
+
+**Fixes before run I** (commit 026e7b0):
+- **S1, stuck rule:** a market is stuck when paused more than 15 of the last 30 min (absolute paused time,
+  `Bot.paused_seconds`), not more than half of the passes seen so far. One 10-min cooldown after joining no longer
+  swaps it out.
+- **Repeat offenders:** each stuck strike within 24 h doubles the exclusion: 60 → 120 → 240 min, capped by
+  `stuck_exclude_max_minutes = 720`. This applies to the market and to its event. Strikes are stored in the
+  journal's `strikes` table.
+- **Calm siblings stay:** the event-sibling exclusion no longer drops a sibling we already quote.
+- **Own orders in live books (live-only bug, important):**
+  - Live books contain our own orders. Where we are the only maker they are the top of book, so the size-adjusted
+    mid followed our own quotes.
+  - Reproduced on the paper engine: after one fill the inventory skew made the quotes walk 1¢ per pass
+    (0.51 → 0.50 → 0.49, selling inventory cheaper each time) until the bot paused itself.
+  - Fix: `rewards.strip_orders` removes our resting orders from the book before the mid, quoting, the reward estimate
+    and the selector (live incumbents).
+  - The WebSocket guard (`GuardRef.others_mid`) ignores a side where our own order is the best price. It also
+    ignores the gap between our cancel and our replace.
+  - Paper books now show our paper orders (`rewards.overlay_orders` in `PaperExchange.books`), so paper runs this
+    path.
+- A date-dependent selector test broke after 2026-10-30 03:00 UTC; fixed.
+
+**Run I** (3 min) found:
+- **Touch-mid clamp (commit 68ab9ce):** the size-adjusted mid skips thin levels and sat at 0.76 over a 0.70/0.75 book
+  (Bruno Mars Spotify).
+  - The bid went to 0.73, above the 0.725 touch mid, and was filled 11 s later.
+  - Bids now stay a tick below the touch mid, and asks a tick above.
+  - Run H had quoted on the wrong side of the touch mid in 8.9% of passes.
+
+**Run J** (17 min, +$0.27 est., 0 fills). The side scanner found two selection bugs (commit 9e8f0fe):
+- **Quote share over the full window:** the reward discount for pauses used the observed share of passes. One cooldown
+  just after joining valued Yashar at $0.21/day (the scanner: $10.84), so it was dropped. Now it is
+  1 − paused time / 30 min.
+- **Incumbents always priced:** Zelenskyy (a live $48/day pool) ranked just past the 150-book limit and was dropped
+  without being priced. The log said "filtered before pricing". Quoted markets are now always shortlisted.
+
+**Run K** (29 min; ended by the agent tool's default 30-min background limit, not by the bot): est. rewards $0.79,
+trading +$0.80 realized, est. total +$1.59, 2 fills.
+- **The fills:** PPI "6.8% or more" bought 20 YES at 0.28, then sold at 0.32.
+  - Both were real prints, which Polymarket's trade feed reported about 5 min late.
+  - The sell was hit by a buyer sweeping through 0.34 three seconds after we posted it. No guard can catch that.
+  - Paper fills ignore queue position (we fill first at a price level), so paper fills are probably more frequent
+    than live.
+- **Late-fill journaling (commit 27246a1):** paper fills now carry the print's time, and the bot stamps the last mid at
+  or before it. Before, the late sell showed "@0.32 vs mid 0.45", a fake −$2.60 markout; the mid back then was about
+  0.31.
+- **The A$AP Rocky "Best Rap Album" pause was right:** the scanner saw a 20.5¢ range while we were paused.
+
+**Side scanner `research/watch.py`** (run it with `PYTHONPATH=.`):
+- **What it records:**
+  - books every 15 s for the bot's markets, markets left within the last hour, and its own top picks;
+  - taker prints once a minute;
+  - its own selector scan every 5 min, without the incumbent head start.
+- **The report (`--report`):**
+  1. Pause audit: the move, would-be fills, rewards given up.
+  2. Swap audit: what the left market did next.
+  3. Selection overlap.
+  4. What each set actually paid in the 30 min after a scan: a standard quote against the sampled competition, with
+     pauses counted as zero.
+
+**Findings so far (one daytime hour; too little to act on):**
+- **Pick-time estimates are about 2x optimistic.** Competitors arrive within minutes in the daytime (Google
+  Image-to-Video: 24% share at the pick, 1.4% a few minutes later) and markets pause.
+  - On the same live book, the selector and the in-market estimate agree within a few cents, so this is not a bug.
+- **Switching (run K, 4 scans):** the scanner's picks would have paid $39.24/day and the bot's set $37.51/day.
+  Following the scanner more aggressively would gain only about 5%, before switching costs.
+  - The bot's slowness to leave is by design: 3-scan median smoothing plus a 30% incumbent margin.
+  - The ECB market showed it: $16.55/day in the smoothed ranking while the live book said about $2/day.
+- **Daytime earns less than night:** run K made about $1.60/hour of estimated rewards, and run H about $1.50/hour at
+  night, but run J only about $1/hour. Don't extrapolate any single hour.
+
 ## 7. Next steps (in order)
 
-1. **Run H (§6) is evaluated: all review fixes work, 0 fills, est. +$2.95 in 117 min.**
-   - Waiting on the user:
-     - the S1 stuck-rule fix;
-     - the switching A/B test (5-min rescan + 10% margin).
-     Both are described under run H in §6; don't implement either without their go.
-   - PR #2 (latency test, stuck swap, dust, exact fills, review fixes) is open; merge it.
+1. **Runs I–L (§6):** S1 and the other fixes are implemented, plus the side scanner.
+   - Collect more scanner data on switching (section 4 of the report) before changing the 30% margin or the
+     smoothing.
+   - Background runs from the agent need an explicit `timeout` (at most 2 h), or they are killed after 30 min.
+   - PR #2 (latency test, stuck swap, dust, exact fills, review fixes, today's fixes) is open; merge it.
    - Then build mitigations 1–2 from §7b, test-first.
 2. **User, on their own computer** (checklist in docs/GUIDE.md §3; the user already has the steps):
    - check geoblock;
