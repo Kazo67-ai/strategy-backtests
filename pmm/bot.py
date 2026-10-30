@@ -82,6 +82,9 @@ class Bot:
         self.smoother = RewardSmoother(settings.selection.smooth_scans)
         self._pause_log: dict[str, deque[tuple[float, bool]]] = {}  # per pass: (ts, paused)
         self._pause_reason: dict[str, str | None] = {}
+        # markets we left holding shares too few to sell (under the min order size): not
+        # quoted, but still valued, so equity and the daily loss limit stay honest
+        self.dust: dict[str, MarketInfo] = {}
 
     # --- market set ----------------------------------------------------------------
 
@@ -137,9 +140,10 @@ class Bot:
         ts = self.clock()
         now = self.now()
         markets = {**self.exiting, **self.markets}
-        if not markets:
+        dust = {cid: m for cid, m in self.dust.items() if cid not in markets}
+        if not markets and not dust:
             return
-        books = await self.ex.books([m.yes_asset for m in markets.values()])
+        books = await self.ex.books([m.yes_asset for m in (*markets.values(), *dust.values())])
         open_orders = await self.ex.open_orders()
         cash = await self.ex.cash()
         inventories: dict[str, Inventory] = {}
@@ -229,8 +233,11 @@ class Bot:
                 self.exiting.pop(cid, None)
                 self.quoted_mid.pop(market.yes_asset, None)
                 self.journal.event("exited", cid)
+                if inv.yes > 0 or inv.no > 0:
+                    self.dust[cid] = market
 
         inventory_value = sum((inventories[cid].value(mids[cid]) for cid in markets if cid in mids), ZERO)
+        inventory_value += await self._dust_value(dust, books)
         self.journal.equity(ts, float(cash), float(inventory_value))
         if self.risk.update_equity(cash + inventory_value, now):
             log.error("halting: %s", self.risk.halted_reason)
@@ -238,6 +245,26 @@ class Bot:
             self.halted = True
             await self.ex.cancel_all()
         self.journal.commit()
+
+    async def _dust_value(self, dust: dict[str, MarketInfo], books: dict[str, Any]) -> Decimal:
+        """Mark leftover dust at the current mid; forget it once it's gone (merged, redeemed)."""
+        total = ZERO
+        for cid, market in dust.items():
+            try:
+                inv = await self.ex.inventory(market)
+            except Exception as error:
+                log.debug("dust balance lookup failed for %s: %s", cid, error)
+                continue
+            if inv.yes <= 0 and inv.no <= 0:
+                self.dust.pop(cid, None)
+                continue
+            book = books.get(market.yes_asset)
+            mid = adjusted_mid(book, market.reward_min_size) if book else None
+            if mid is None:
+                mid = self.last_mid.get(cid)
+            if mid is not None:
+                total += inv.value(mid)
+        return total
 
     def _note_pause(self, cid: str, ts: float, reason: str | None, market: MarketInfo) -> None:
         """Record every pass as paused or quoting, and log each pause and resume once."""

@@ -275,3 +275,21 @@ def test_stuck_markets_are_swapped_out_at_the_next_rescan(setup, monkeypatch):
     run(bot.select_markets())
     assert CID in seen["exclude"] and CID not in seen["incumbents"]
     assert ("stuck",) in journal.rows("SELECT kind FROM events")
+
+
+def test_dust_left_after_exiting_still_counts_in_equity(setup):
+    bot, client, exchange, journal, clock = setup
+    run(bot.step())
+    exchange._tokens = {YES: D("0.58")}  # a fill too small to sell (min order 5)
+    bot.set_markets([])
+    clock.t += 10
+    run(bot.step())  # exits the market, keeps the dust
+    assert CID in bot.dust
+    clock.t += 10
+    run(bot.step())
+    cash, inventory = journal.rows("SELECT cash, inventory FROM equity ORDER BY ts DESC LIMIT 1")[0]
+    assert inventory == pytest.approx(0.58 * 0.50)  # valued at the mid, not dropped
+    exchange._tokens = {}  # merged or redeemed
+    clock.t += 10
+    run(bot.step())
+    assert CID not in bot.dust

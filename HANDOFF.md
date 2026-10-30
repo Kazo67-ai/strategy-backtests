@@ -1,4 +1,4 @@
-# HANDOFF: Polymarket market maker (~€100), state as of 2026-10-29 23:50 UTC
+# HANDOFF: Polymarket market maker (~€100), state as of 2026-10-30 00:05 UTC
 
 Read this first. It supersedes `research/BRIEFING.md` (written at 02:00 UTC the same day).
 Details live in the files linked below.
@@ -226,6 +226,25 @@ The bot rescans every 10 minutes:
     windows. If rescans become more frequent, run the scan as a background task first and cache the trade-replay
     results per market (for about 1 hour).
   - §6 issue 1 (market flipping between scans) is still open.
+- **Version E** (with both fixes): started 2026-10-29 23:45 UTC. Config `data/e/config.toml`, same status script with
+  `data/e`.
+  - At 14 min: est. rewards $1.47, 1 fill, 0 errors.
+  - The fill was tiny: BUY 0.58 YES @ 0.25 in "October 2026 unemployment rate 4.1%" (mid 0.275), from two 0.29-share
+    real prints at our price.
+  - The guard caught Ben Gurion flights −4¢ and Israel–Iran ceasefire −2.3¢. Pauses are now visible as PAUSED / pause
+    events.
+  - **Found a dust-accounting bug:** after the bot left the unemployment market, the 0.58 leftover shares (under the
+    5-share minimum, so unsellable) were no longer counted. Equity showed trading −$0.14 when the real figure was
+    about +$0.01.
+- **Fix: leftover dust is still valued.** When the bot exits a market still holding shares below the minimum order
+  size, the market goes into `Bot.dust`. Each pass:
+  - fetches its book (in the same batch) and balance;
+  - adds it to equity at the size-filtered mid, or the last known mid;
+  - drops it once the balance is zero (merged or redeemed).
+
+  Dust markets are never quoted. This keeps equity and the daily loss limit honest. Test:
+  `test_dust_left_after_exiting_still_counts_in_equity`. 116 tests total. Run E started before this fix, so its
+  reports need +$0.15 added by hand.
 
 ## 7. Next steps (in order)
 
