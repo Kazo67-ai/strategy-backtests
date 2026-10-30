@@ -1,4 +1,4 @@
-# HANDOFF: Polymarket market maker (~€100), state as of 2026-10-30 16:05 UTC
+# HANDOFF: Polymarket market maker (~€100), state as of 2026-10-30 17:05 UTC
 
 Read this first. It supersedes `research/BRIEFING.md` (written at 02:00 UTC the same day).
 Details live in the files linked below.
@@ -565,6 +565,26 @@ trading +$0.80 realized, est. total +$1.59, 2 fills.
 - **Second A/B (from about 16:03 UTC), on identical new code:** run P has `vol_confirm = false` (old rule) and run Q has
   `vol_confirm = true` (the fix), each with a side scanner. Compare them with
   `python scratchpad/compare_ab.py data/p data/q` (a copy is in the session scratchpad).
+- **A/B result (16:02–17:02 UTC, 60 min, identical code apart from `vol_confirm`):**
+
+  | | P (old rule) | Q (W2 fix) |
+  |---|---|---|
+  | Est. rewards | $5.19 | $5.12 |
+  | Trading | −$2.80 | −$2.80 |
+  | Total | +$2.39 | +$2.32 |
+  | Quoting / paused | 205 / 38 min (16%) | 203 / 38 min (16%) |
+  | 10-min cooldowns | 4 | 4 (4 checks, all confirmed) |
+
+  - No flash happened that hour, so the fix had nothing to save. On real moves it behaved like the old rule, plus one
+    10-s check each.
+  - Keep it: it is safe, and the replay shows it removes the false pauses when they happen (3 in about 4.4 h of
+    earlier data). Expect a small gain.
+  - Same fill in both runs: Bank of Brazil "increase" was hit at 0.46 (YES-equivalent) before a jump to 0.595
+    (−$2.70). Ordinary adverse selection.
+  - The one-market-per-event cap held: Luke Combs and Justin Bieber (same "2027 Big Game halftime" event) were held
+    one after the other, never together.
+  - The best hour of the day: about $5.20/h of estimated rewards, +$2.39 net after the bad fill. Daytime, mostly
+    uncontested pools; estimates only.
 
 ## 7. Next steps (in order)
 
