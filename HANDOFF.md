@@ -389,7 +389,7 @@ The bot rescans every 10 minutes:
   - **Replay guard:** `sim.replay_trades(guard_fraction=...)` mirrors the bot's relative guard, and `measure_costs`
     passes `risk.guard_fraction`.
   - **Still weaknesses, by decision:** W2 (fixed 3¢ volatility pause), W3 (rescans block quoting), W5 (tick rounding).
-- **Run G** stopped at about 02:15 UTC: about $1.9 estimated after 77 min, 1 fill (+$0.25 trading). Run H runs on the
+- **Run G** stopped at 02:03 UTC after 65 min: est. rewards $1.89, trading +$0.25, est. total +$2.14, 1 fill. Run H runs on the
   fixed code.
 
 ## 7. Next steps (in order)
