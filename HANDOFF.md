@@ -1,4 +1,4 @@
-# HANDOFF: Polymarket market maker (~€100), state as of 2026-10-30 00:05 UTC
+# HANDOFF: Polymarket market maker (~€100), state as of 2026-10-30 00:30 UTC
 
 Read this first. It supersedes `research/BRIEFING.md` (written at 02:00 UTC the same day).
 Details live in the files linked below.
@@ -245,6 +245,45 @@ The bot rescans every 10 minutes:
   Dust markets are never quoted. This keeps equity and the daily loss limit honest. Test:
   `test_dust_left_after_exiting_still_counts_in_equity`. 116 tests total. Run E started before this fix, so its
   reports need +$0.15 added by hand.
+
+- **Full debug of run E at 42 min** (2026-10-30 ~00:28 UTC; script
+  `/tmp/claude-0/-home-user-strategy-backtests/c7c414a5-42ee-519e-b7d9-98517ee5c09a/scratchpad/debug_run.py data/e`):
+  - **Healthy:**
+    - no crashes;
+    - process ~1% CPU, ~120 MB RAM;
+    - median pass 10.7 s;
+    - 6 guard pulls with only one tiny fill (0.58 YES, slightly profitable);
+    - pause/resume/stuck events all logged correctly;
+    - 3 stuck swaps worked.
+  - **Estimated P&L:** about $2.10 rewards in 42 min, trading about +$0.01.
+  - **B1, bug: stuck exclusion lasts only one rescan.** A swapped-out stuck market is no longer in `self.markets` at the
+    next scan, so it isn't excluded and gets re-picked: Ben Gurion was swapped out at 00:14 and re-picked at 00:25 at
+    "$100/day".
+    - Fix: remember stuck markets (condition id → until) for e.g. 60 min and keep passing them to `scan(exclude=...)`.
+    - Consider excluding siblings of the same event too: Brazil courts Dec and Jun were both stuck, and Ben Gurion
+      has Jan/Dec/Nov variants.
+  - **B2: dust not valued in equity** (already fixed in 1fddc6b; run E predates it). Cash 109.855 + 0.58 YES is about
+    $110.01 real equity, shown as $109.86.
+  - **W1, the biggest finding: "uncontested $100/day" markets are the jumpy ones.**
+    - Paused share: Ben Gurion 63%, ceasefire 78%, Brazil courts 68%. Contested markets (Walmart, Target, Microsoft,
+      unemployment, RZP) were paused 0–2%.
+    - The selector ranks them on top because the reward estimate ignores time spent paused, so it systematically
+      overrates thin, empty books.
+    - Fix: discount expected reward by each market's observed quoting share (history kept per condition id in the
+      bot and passed into scan), and/or a thin-book volatility penalty from the 7-day price history.
+  - **W2: the fixed 3¢ volatility pause** is the main driver of paused time: 33% of all market time was paused in this
+    run. Make it relative to the reward band, like the guard, and/or shorten the pause when the move reverses.
+    Test-first on the real tape.
+  - **W3: rescans block quoting for 43–65 s** (4 times in 42 min, about 9% of the time). Run the scan as a background
+    task.
+  - **W4: the cloud proxy recycles connections about every 20 min** ("server_draining"), costing one failed pass each
+    time. Add one immediate retry for `TransportError` inside the pass.
+  - **W5: tick rounding pushes quotes further out than the chosen band** (LA bid at 0.78 of the band vs 0.6 intended).
+    That loses a little reward. Consider rounding toward the mid when it still doesn't cross.
+  - **W6: market flipping.** Target Q3 was quoting fine (0% paused, $30/day live) but vanished from the next scan.
+    Likely, but unverified: it aged out of the 6 h new-pool window and the wide-book rule then rejected it. Fix: log
+    each incumbent's scan reasons; decide whether a quoting, rarely-paused incumbent should keep the new-pool
+    exemption.
 
 ## 7. Next steps (in order)
 
