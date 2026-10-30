@@ -334,3 +334,30 @@ def test_a_new_pool_without_a_price_is_not_sniped():
 
     traded = replace(empty, last_trade=D("0.39"))  # no makers yet, but it has traded (night runs)
     assert not any("no price" in r for r in evaluate(m, traded, Settings(), D(110)).reasons)
+
+
+def test_one_market_per_event():
+    """Runs N/O held MetaMask 'by March' and 'by June': one announcement hit both."""
+    from dataclasses import replace
+
+    s = Settings()
+    s.capital.max_markets = 4
+    march = Candidate(
+        replace(market(condition_id="mar"), event_id="metamask"),
+        mid=D("0.5"),
+        capital=D(19),
+        expected_daily=9.0,
+    )
+    june = Candidate(
+        replace(market(condition_id="jun"), event_id="metamask"),
+        mid=D("0.5"),
+        capital=D(19),
+        expected_daily=8.0,
+    )
+    other = Candidate(
+        replace(market(condition_id="snb"), event_id="snb"), mid=D("0.5"), capital=D(19), expected_daily=5.0
+    )
+    chosen = {c.market.condition_id for c in choose([march, june, other], s, D(88))}
+    assert chosen == {"mar", "snb"}
+    s.selection.max_markets_per_event = 2
+    assert {c.market.condition_id for c in choose([march, june, other], s, D(88))} == {"mar", "jun", "snb"}

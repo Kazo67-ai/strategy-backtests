@@ -552,3 +552,33 @@ def test_a_flash_in_the_book_holds_quotes_for_one_pass_only(setup):
     run(bot.step())
     assert len(run(exchange.open_orders())) == 2  # quoting again after one pass, no 10-min pause
     assert not bot.risk.cooling_down(CID, clock.t)
+
+
+def test_a_late_fill_after_leaving_a_market_is_valued_and_sold(tmp_path):
+    """Run N: a fill reported after the bot had left MetaMask counted as $0 and the daily
+    loss limit halted the bot on a loss that did not exist."""
+    from pmm.fills import Print
+
+    settings = Settings()
+    settings.quoting.band_fraction = 0.5
+    settings.risk.stop_file = str(tmp_path / "STOP")
+    client = FakeClient({YES: book()})
+    clock = Clock()
+    exchange = PaperExchange(client, D(110), clock=clock)
+    journal = Journal(":memory:")
+    bot = Bot(settings, exchange, client, journal, clock=clock)
+    bot.set_markets([market()])
+    start = clock.t
+    run(bot.step())  # bid 0.48 rests
+    bot.set_markets([])
+    clock.t += 10
+    run(bot.step())  # flat: the market is left, its orders cancelled
+    assert CID not in bot.exiting and CID not in bot.markets
+    exchange.apply_prints(market(), [Print(ts=start + 5, yes_price=0.48, direction=-1, size=20.0)])
+    clock.t += 10
+    run(bot.step())
+    assert not bot.halted
+    assert CID in bot.exiting  # tracked again, to be sold
+    cash, inventory = journal.rows("SELECT cash, inventory FROM equity ORDER BY ts DESC LIMIT 1")[0]
+    assert inventory == pytest.approx(10.0)  # 20 YES at the 0.50 mid, not $0
+    assert any(o.side == "SELL" for o in run(exchange.open_orders()))

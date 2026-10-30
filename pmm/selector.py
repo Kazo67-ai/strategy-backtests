@@ -271,9 +271,15 @@ def choose(
     chosen: list[Candidate] = []
     remaining = deployable
     snipes = 0
+    per_event: dict[str, int] = {}
     for candidate in ranked:
         if len(chosen) >= settings.capital.max_markets:
             break
+        # One news item moves every market of an event: run N/O held MetaMask "by March"
+        # and "by June" and one announcement hit both (-$6.80 in each run).
+        event = candidate.market.event_id
+        if event is not None and per_event.get(event, 0) >= settings.selection.max_markets_per_event:
+            continue
         if candidate.market.snipe:
             if snipes >= settings.selection.snipe_max_markets:
                 continue
@@ -281,6 +287,8 @@ def choose(
         if candidate.capital <= remaining:
             chosen.append(candidate)
             remaining -= candidate.capital
+            if event is not None:
+                per_event[event] = per_event.get(event, 0) + 1
     # The $1 minimum payout applies to the day's total across markets: a set that earns
     # less is paid nothing, so quoting it would only carry risk.
     total = sum(c.expected_daily for c in chosen)

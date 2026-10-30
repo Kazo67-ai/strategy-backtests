@@ -115,6 +115,7 @@ class Bot:
         self._stuck_events: dict[str, float] = journal.load_stuck("event", clock())
         self.planned_capital: dict[str, Decimal] = {}  # condition id -> cash chosen for it
         self._asset_info: dict[str, tuple[str, str]] = {}  # asset id -> (condition id, outcome)
+        self._known: dict[str, MarketInfo] = {}  # every market we quoted, for fills that come late
         self._tagged: tuple[float, frozenset[str]] | None = None  # (fetched at, excluded-tag ids)
 
     # --- market set ----------------------------------------------------------------
@@ -219,9 +220,16 @@ class Bot:
     async def step(self) -> None:
         ts = self.clock()
         now = self.now()
+        # Fills reported since the last pass may belong to a market we already left.
+        early = await self._exact_fills()
+        for cid in self._late_markets(early, {**self.exiting, **self.markets}):
+            self._track_again(cid)
         markets = {**self.exiting, **self.markets}
         dust = {cid: m for cid, m in self.dust.items() if cid not in markets}
         if not markets and not dust:
+            if early:  # e.g. fills on assets we never quoted: still on record
+                self._journal_exact_fills(early, dict(self.last_mid))
+                self.journal.commit()
             return
         books = await self.ex.books([m.yes_asset for m in (*markets.values(), *dust.values())])
         open_orders = await self.ex.open_orders()
@@ -238,7 +246,10 @@ class Bot:
                 log.warning("skipping %s this pass, balance lookup failed: %s", cid, error)
                 del markets[cid]
 
-        exact = await self._exact_fills()
+        exact = await self._exact_fills()  # paper fills happen while the books are read
+        if early is not None:
+            exact = [*early, *(exact or [])]
+        await self._revive_late_fills(exact, markets, dust, books, inventories, open_orders)
         resting_mid = dict(self.last_mid)  # the mid while the filled orders were resting
         mids: dict[str, Decimal] = {}
         for cid, market in markets.items():
@@ -341,6 +352,46 @@ class Bot:
             await self.ex.cancel_all()
         self.journal.commit()
 
+    async def _revive_late_fills(
+        self,
+        fills: list[tuple[str, str, Decimal, Decimal, float]] | None,
+        markets: dict[str, MarketInfo],
+        dust: dict[str, MarketInfo],
+        books: dict[str, Any],
+        inventories: dict[str, Inventory],
+        open_orders: list[Order],
+    ) -> None:
+        """Track a market again when a fill lands after we left it, so it is valued and sold.
+
+        Run N left MetaMask at 15:56:45; at 15:57:30 the trade feed reported a fill on an
+        order from before. Nothing tracked the market any more, so the 20 shares counted as
+        $0, equity fell $9.80 and the daily loss limit halted the bot; live, the shares
+        would also never have been sold.
+        """
+        for cid in self._late_markets(fills, markets):
+            market = self._track_again(cid)
+            markets[cid] = market
+            dust.pop(cid, None)
+            inventories[cid] = await self.ex.inventory(market)
+            fresh = await self.ex.books([market.yes_asset])
+            if market.yes_asset in fresh:
+                books[market.yes_asset] = strip_orders(fresh[market.yes_asset], market, open_orders)
+
+    def _late_markets(
+        self, fills: list[tuple[str, str, Decimal, Decimal, float]] | None, tracked: dict[str, MarketInfo]
+    ) -> set[str]:
+        """Markets we quoted before that got a fill but are no longer tracked."""
+        cids = {self._asset_info.get(asset, ("", ""))[0] for asset, *_ in fills or ()}
+        return {cid for cid in cids if cid in self._known and cid not in tracked}
+
+    def _track_again(self, cid: str) -> MarketInfo:
+        market = self._known[cid]
+        self.exiting[cid] = market
+        self.dust.pop(cid, None)
+        self.journal.event("revived", cid, "late fill after leaving the market")
+        log.warning("late fill on %s after leaving it: unwinding it again", market.question[:60])
+        return market
+
     async def _finish_exit_if_flat(self, cid: str, market: MarketInfo, inv: Inventory) -> None:
         """Stop tracking a market we're leaving once nothing sellable is left (paused or not)."""
         if cid not in self.exiting or inv.yes >= market.min_order_size or inv.no >= market.min_order_size:
@@ -373,6 +424,7 @@ class Bot:
     def _remember_assets(self, market: MarketInfo) -> None:
         self._asset_info[market.yes_asset] = (market.condition_id, "YES")
         self._asset_info[market.no_asset] = (market.condition_id, "NO")
+        self._known[market.condition_id] = market
 
     async def _exact_fills(self) -> list[tuple[str, str, Decimal, Decimal, float]] | None:
         """Exact fills from the exchange, or None to fall back to balance inference."""
