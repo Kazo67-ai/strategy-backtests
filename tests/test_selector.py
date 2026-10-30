@@ -321,3 +321,16 @@ def test_markets_we_quote_are_always_priced_even_past_the_book_limit():
     assert {c.market.condition_id for c in evaluated if c.mid is not None} == {"big"}
     _, evaluated = asyncio.run(scan(client, s, D(110), incumbents=frozenset({"held"})))
     assert {c.market.condition_id for c in evaluated if c.mid is not None} == {"big", "held"}
+
+
+def test_a_new_pool_without_a_price_is_not_sniped():
+    m = market(snipe=True)
+    empty = book(bids=(("0.01", 226),), asks=(("0.99", 226),))
+    c = evaluate(m, empty, Settings(), D(110))
+    assert any("no price" in r for r in c.reasons)
+    wide = book(bids=(("0.40", 50),), asks=(("0.55", 50),))  # wide but priced: still a snipe
+    assert not any("no price" in r for r in evaluate(m, wide, Settings(), D(110)).reasons)
+    from dataclasses import replace
+
+    traded = replace(empty, last_trade=D("0.39"))  # no makers yet, but it has traded (night runs)
+    assert not any("no price" in r for r in evaluate(m, traded, Settings(), D(110)).reasons)

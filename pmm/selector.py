@@ -188,6 +188,17 @@ def prefilter(market: MarketInfo, yes_price: Decimal | None, settings: Settings,
     return reasons
 
 
+def no_price(book: Book, max_spread: float) -> bool:
+    """Never traded, and the others' book too wide to say where the price is.
+
+    Wide books in markets that have traded (no makers yet, often at night) still have a
+    price; a brand-new market at 0.01 / 0.99 does not, and any quote there is a guess.
+    """
+    if book.best_bid is None or book.best_ask is None:
+        return book.last_trade is None
+    return book.last_trade is None and book.best_ask - book.best_bid > Decimal(str(max_spread))
+
+
 def evaluate(market: MarketInfo, book: Book, settings: Settings, deployable: Decimal) -> Candidate:
     """Price one market for our quote size at the configured band position."""
     market = dataclasses.replace(market, tick=book.tick, min_order_size=book.min_order_size)
@@ -219,6 +230,10 @@ def evaluate(market: MarketInfo, book: Book, settings: Settings, deployable: Dec
     # A new pool's book is wide because nobody has arrived yet; that is the opportunity.
     if not market.snipe and width > Decimal(str(settings.selection.max_book_width)):
         candidate.reasons.append(f"book {width:.1f}x wider than the reward band")
+    # ...but a market with no price at all (never traded, book at 0.01 / 0.99) is a guess, not
+    # an opportunity: run M bid 0.47 there and was filled when traders arrived at 0.21 / 0.27.
+    if no_price(book, settings.risk.max_touch_spread):
+        candidate.reasons.append(f"no price to quote around ({book.best_bid} / {book.best_ask})")
     if candidate.capital > deployable:
         candidate.reasons.append(
             f"needs ${candidate.capital:.0f} for {quote_size(market, params)}-share quotes"

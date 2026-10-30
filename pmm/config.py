@@ -138,6 +138,7 @@ class RiskSettings:
     cooldown_seconds: float = 600
     guard_move: float = 0.03  # websocket guard pulls quotes when the mid moves this far...
     guard_fraction: float = 0.7  # ...or this fraction of the way to our nearest order, if less
+    max_touch_spread: float = 0.2  # others' bid/ask further apart than this: no price to quote around
     stop_file: str = "STOP"
     blackouts: list[Blackout] = field(default_factory=list)
 

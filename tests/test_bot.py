@@ -528,3 +528,13 @@ def test_a_price_through_our_quote_fills_before_the_guard_pulls(setup):
     clock.t += 10
     run(bot.step())
     assert journal.rows("SELECT outcome, side, price FROM fills") == [("NO", "BUY", 0.48)]
+
+
+def test_an_empty_book_has_no_price_to_quote_around(setup):
+    """Run M: a brand-new market at 0.01 / 0.99 read as a 0.50 mid; we bid 0.47 and were
+    filled when real traders arrived at 0.21 / 0.27."""
+    bot, client, exchange, journal, clock = setup
+    client.books[YES] = book(bids=(("0.01", 226),), asks=(("0.99", 226),))
+    run(bot.step())
+    assert run(exchange.open_orders()) == []
+    assert ("pause",) in journal.rows("SELECT kind FROM events")

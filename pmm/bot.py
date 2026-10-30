@@ -34,7 +34,7 @@ from pmm.models import ONE, ZERO, Fill, Inventory, MarketInfo, Order
 from pmm.quoting import build_quotes, reconcile
 from pmm.rewards import adjusted_mid, competitor_scores, estimated_share, side_scores, strip_orders
 from pmm.risk import RiskManager
-from pmm.selector import RewardSmoother, scan, tagged_condition_ids
+from pmm.selector import RewardSmoother, no_price, scan, tagged_condition_ids
 
 log = logging.getLogger(__name__)
 HEARTBEAT_SECONDS = 4.0
@@ -268,6 +268,10 @@ class Bot:
             reason = None
             if book is None or mid is None:
                 reason = "no usable order book"
+            elif self._no_price(book):
+                # Run M: an empty new market (0.01 / 0.99) gave a "mid" of 0.50; we bid 0.47
+                # and were filled when traders arrived at 0.21 / 0.27.
+                reason = f"no price to quote around (others {book.best_bid} / {book.best_ask})"
             else:
                 self.risk.record_mid(cid, float(mid), ts)
                 if self.risk.cooling_down(cid, ts):
@@ -641,6 +645,10 @@ class Bot:
             return cap
         relative = min(distances) * Decimal(str(self.s.risk.guard_fraction))
         return max(market.tick, min(cap, relative))
+
+    def _no_price(self, book: Any) -> bool:
+        """A market that never traded and whose book is too wide to say where the price is."""
+        return no_price(book, self.s.risk.max_touch_spread)
 
     def _guard_ref(self, market: MarketInfo, book: Any, mid: Decimal, resting: list[Order]) -> GuardRef:
         """Snapshot of the others' top of book and our quotes, for the guard to compare against."""
