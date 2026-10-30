@@ -88,3 +88,17 @@ def test_exposure_counts_the_side_that_can_lose():
     assert Inventory(yes=D(10)).exposure(D("0.3")) == D(3)
     assert Inventory(no=D(10)).exposure(D("0.3")) == D(7)
     assert Inventory(yes=D(10), no=D(10)).exposure(D("0.3")) == 0
+
+
+def test_quotes_never_cross_the_touch_mid_when_the_scoring_mid_is_far():
+    """Run I: thin asks pushed the size-adjusted mid to 0.76 over a 0.70 / 0.75 book, so
+    the bid went to 0.73 (above the 0.725 touch mid) and was filled 11 s later at a loss."""
+    from pmm.quoting import quote_prices
+
+    m = market(reward_max_spread=D("0.045"))
+    b = book(bids=(("0.70", 100),), asks=(("0.75", 5), ("0.82", 100)))
+    mid, bid, ask = quote_prices(m, b, Inventory(), QuoteParams(band_fraction=0.6))
+    assert mid == D("0.76")
+    assert bid == D("0.71") and ask >= D("0.79")  # was 0.73: above the touch mid
+    plain = quote_prices(m, book(), Inventory(), QuoteParams(band_fraction=0.6))
+    assert plain[1:] == (D("0.47"), D("0.53"))  # normal books: unchanged

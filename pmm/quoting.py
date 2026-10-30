@@ -60,6 +60,12 @@ def quote_prices(
     ask = ceil_tick(center + distance, tick)
     bid = min(bid, book.best_ask - tick)
     ask = max(ask, book.best_bid + tick)
+    # The scoring mid skips thin levels, so it can sit far from the touch (0.76 against a
+    # 0.70 / 0.75 book in run I). Never bid above or offer below the touch mid itself:
+    # that made us the best price by several ticks and the first one hit.
+    touch = (book.best_bid + book.best_ask) / 2
+    bid = min(bid, floor_tick(touch - tick * params.min_ticks_from_mid, tick))
+    ask = max(ask, ceil_tick(touch + tick * params.min_ticks_from_mid, tick))
     bid = max(bid, tick)
     ask = min(ask, ONE - tick)
     if bid >= ask:
