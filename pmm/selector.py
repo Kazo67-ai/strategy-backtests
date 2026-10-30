@@ -102,6 +102,7 @@ def market_from_reward(reward_market: Any, now: datetime) -> MarketInfo | None:
         one_day_change=Decimal(reward_market.one_day_price_change),
         volume_24h=Decimal(reward_market.volume_24hr),
         pool_age_hours=pool_age,
+        event_id=str(getattr(reward_market, "event_id", "") or "") or None,
     )
 
 
@@ -273,6 +274,24 @@ def choose(
     return chosen
 
 
+def apply_quote_share(candidates: list[Candidate], settings: Settings, quote_share: dict[str, float]) -> None:
+    """Scale expected reward by the share of time the market actually quotes.
+
+    A market paused most of the time earns little whatever its pool. Use the bot's own
+    history where it has some; otherwise apply the prior to uncontested markets, which on
+    real night books spent most of their time paused (thin, jumpy books).
+    """
+    prior = settings.selection.uncontested_quote_share
+    for c in candidates:
+        if c.mid is None:
+            continue
+        share = quote_share.get(c.market.condition_id)
+        if share is None and c.share >= MAX_PLANNING_SHARE - 1e-9:
+            share = prior
+        if share is not None:
+            c.expected_daily *= share
+
+
 class RewardSmoother:
     """Median of each market's last few reward estimates: one-scan spikes (up to x7 on
     real books) should not make the bot switch markets."""
@@ -298,6 +317,8 @@ async def scan(
     smoother: RewardSmoother | None = None,
     incumbents: frozenset[str] = frozenset(),
     exclude: frozenset[str] = frozenset(),
+    exclude_events: frozenset[str] = frozenset(),
+    quote_share: dict[str, float] | None = None,
 ) -> tuple[list[Candidate], list[Candidate]]:
     """Return (chosen, every evaluated candidate) using live public data."""
     now = now or datetime.now(UTC)
@@ -372,9 +393,12 @@ async def scan(
         log.warning("trade-tape cost measurement failed: %s", error)
     if smoother is not None:
         smoother.apply(evaluated)
+    apply_quote_share(evaluated, settings, quote_share or {})
     for c in evaluated:
         if c.market.condition_id in exclude:
             c.reasons.append("paused most of the recent window (stuck)")
+        elif c.market.event_id is not None and c.market.event_id in exclude_events:
+            c.reasons.append("same event as a stuck market")
     chosen = choose([c for c in evaluated if c.mid is not None], settings, deployable, incumbents)
     return [await enrich(client, c) for c in chosen], evaluated
 

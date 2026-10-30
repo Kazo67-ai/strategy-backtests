@@ -85,6 +85,8 @@ class Bot:
         # markets we left holding shares too few to sell (under the min order size): not
         # quoted, but still valued, so equity and the daily loss limit stay honest
         self.dust: dict[str, MarketInfo] = {}
+        self._stuck_until: dict[str, float] = {}  # condition id -> excluded until (clock)
+        self._stuck_events: dict[str, float] = {}  # event id -> excluded until (clock)
 
     # --- market set ----------------------------------------------------------------
 
@@ -103,27 +105,53 @@ class Bot:
 
     async def select_markets(self) -> None:
         self._last_select = self.clock()
-        stuck = frozenset(
-            cid for cid in self.markets if self.paused_fraction(cid) > self.s.selection.max_paused_fraction
-        )
-        for cid in stuck:
-            self.journal.event("stuck", cid, f"paused {self.paused_fraction(cid):.0%} of the window")
-            log.warning("swapping out %s: paused most of the time", self.markets[cid].question[:60])
+        sel = self.s.selection
+        now_ts = self.clock()
+        until = now_ts + sel.stuck_exclude_minutes * 60
+        for cid, market in self.markets.items():
+            if self.paused_fraction(cid) > sel.max_paused_fraction:
+                self._stuck_until[cid] = until
+                if market.event_id is not None:
+                    self._stuck_events[market.event_id] = until
+                self.journal.event("stuck", cid, f"paused {self.paused_fraction(cid):.0%} of the window")
+                log.warning("swapping out %s: paused most of the time", market.question[:60])
+        # Stuck markets stay out for a while, not just one rescan (they were re-picked otherwise).
+        self._stuck_until = {c: t for c, t in self._stuck_until.items() if t > now_ts}
+        self._stuck_events = {e: t for e, t in self._stuck_events.items() if t > now_ts}
+        stuck = frozenset(self._stuck_until)
+        quote_share = {
+            cid: 1 - self.paused_fraction(cid)
+            for cid, samples in self._pause_log.items()
+            if len(samples) >= 30
+        }
+        incumbents = frozenset(self.markets)
         try:
-            chosen, _ = await scan(
+            chosen, evaluated = await scan(
                 self.data,
                 self.s,
                 await self.ex.cash(),
                 self.now(),
                 smoother=self.smoother,
-                incumbents=frozenset(self.markets) - stuck,
+                incumbents=incumbents - stuck,
                 exclude=stuck,
+                exclude_events=frozenset(self._stuck_events),
+                quote_share=quote_share,
             )
         except Exception as error:
             log.warning("market scan failed, keeping current markets: %s", error)
             return
         if not chosen:
             log.warning("no market passes the filters right now; nothing to quote")
+        # Say why each market we were quoting is being dropped (debugs market flipping).
+        kept = {c.market.condition_id for c in chosen}
+        for c in evaluated:
+            cid = c.market.condition_id
+            if cid in incumbents and cid not in kept:
+                why = "; ".join(c.reasons) or f"outranked (${c.expected_daily:.2f}/day)"
+                self.journal.event("dropped", cid, why)
+                log.info("dropping %s: %s", c.market.question[:60], why)
+        for cid in incumbents - kept - {c.market.condition_id for c in evaluated}:
+            self.journal.event("dropped", cid, "not in this scan (filtered before pricing)")
         for c in chosen:
             log.info(
                 "quoting %s | pool $%.0f/day | est. $%.2f/day on $%.0f locked",
@@ -524,6 +552,10 @@ class Bot:
                     self._errors += 1
                     log.exception("step failed (%d in a row)", self._errors)
                     self.journal.event("error", None, repr(error))
+                    # A dropped connection (e.g. a proxy recycling it) usually works on the next
+                    # try: retry once straight away instead of losing a whole pass.
+                    if self._errors == 1 and type(error).__name__ == "TransportError":
+                        continue
                     if self._errors >= MAX_CONSECUTIVE_ERRORS:
                         with contextlib.suppress(Exception):
                             await self.ex.cancel_all()

@@ -230,3 +230,16 @@ def test_scan_excludes_markets_reported_stuck():
 
     chosen, evaluated = asyncio.run(scan(client, Settings(), D(110), exclude=frozenset({CID})))
     assert chosen == [] and any("stuck" in r for c in evaluated for r in c.reasons)
+
+
+def test_quote_share_discounts_markets_that_pause_a_lot():
+    from pmm.selector import apply_quote_share
+
+    s = Settings()
+    contested = Candidate(market(condition_id="a"), mid=D("0.5"), share=0.1, expected_daily=3.0)
+    alone = Candidate(market(condition_id="b"), mid=D("0.5"), share=0.5, expected_daily=100.0)
+    known = Candidate(market(condition_id="c"), mid=D("0.5"), share=0.5, expected_daily=100.0)
+    apply_quote_share([contested, alone, known], s, {"c": 0.25})
+    assert contested.expected_daily == 3.0  # no history, contested: unchanged
+    assert alone.expected_daily == pytest.approx(100 * s.selection.uncontested_quote_share)
+    assert known.expected_daily == pytest.approx(25.0)  # our own history wins over the prior

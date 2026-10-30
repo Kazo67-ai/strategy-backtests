@@ -1,4 +1,4 @@
-# HANDOFF: Polymarket market maker (~€100), state as of 2026-10-30 00:30 UTC
+# HANDOFF: Polymarket market maker (~€100), state as of 2026-10-30 00:45 UTC
 
 Read this first. It supersedes `research/BRIEFING.md` (written at 02:00 UTC the same day).
 Details live in the files linked below.
@@ -284,6 +284,26 @@ The bot rescans every 10 minutes:
     Likely, but unverified: it aged out of the 6 h new-pool window and the wide-book rule then rejected it. Fix: log
     each incumbent's scan reasons; decide whether a quoting, rarely-paused incumbent should keep the new-pool
     exemption.
+
+- **Fixes after the run E debug** (user request; 120 tests pass):
+  - **B1 fixed:** stuck markets stay excluded for `stuck_exclude_minutes` (60), **together with their event's sibling
+    markets**. `MarketInfo.event_id` now comes from the reward-market API, and `scan(exclude_events=...)` handles it.
+    Evidence for siblings: both Brazil-courts dates got stuck, and the Ben Gurion family has three date variants.
+  - **W1 fixed:** expected reward is multiplied by the share of time a market actually quotes
+    (`apply_quote_share`).
+    - It uses the bot's own pause history where it has at least 30 passes.
+    - Otherwise uncontested markets (share at the 50% cap) get a prior of `uncontested_quote_share` (0.4), from run E:
+      uncontested markets paused 63–78%, contested 0–2%.
+    - So an empty $200/day pool now plans at $40/day instead of $100.
+  - **W4 fixed (cheap):** a pass failing with `TransportError` is retried at once (once) instead of waiting 10 s.
+  - **W6, logging only:** at every rescan each dropped incumbent gets a `dropped` event with its reasons, or
+    "outranked ($x/day)" / "not in this scan (filtered before pricing)". Use it to settle the Target-style flips.
+  - **Not fixed yet, by decision:**
+    - **W2, fixed 3¢ volatility pause.** Its biggest cost was in uncontested jumpy markets, which W1 now
+      deprioritises. Re-measure the paused share in run F first. Changing protection needs a test on the real tape.
+    - **W3, rescans block quoting about 9% of the time.** Resting orders stay in the book and the guard keeps
+      watching, so the reward impact is small. A background scan needs careful concurrency work. Later.
+    - **W5, tick rounding.** Small reward loss. Later.
 
 ## 7. Next steps (in order)
 

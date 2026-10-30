@@ -91,6 +91,11 @@ class SelectionSettings:
     skip_dates_within_hours: float = 72  # skip questions whose latest date is past or this close
     max_paused_fraction: float = 0.5  # drop a market paused more than this share of the window...
     paused_window_minutes: float = 30  # ...measured over this many minutes, at the next rescan
+    stuck_exclude_minutes: float = 60  # keep a stuck market (and its event's siblings) out this long
+    # Expected reward x the share of time a market actually quotes. Markets we have history for use
+    # it; uncontested ones without history use this prior (run E: they were paused 63-78% of the
+    # time, contested ones 0-2%).
+    uncontested_quote_share: float = 0.4
     smooth_scans: int = 3  # rank on the median reward estimate of the last N scans (1 = off)
     switch_margin: float = 0.3  # a new market must beat a quoted one by this fraction
     tight_band_min_prints: int = 25  # trades needed before quoting closer than band_fraction

@@ -293,3 +293,75 @@ def test_dust_left_after_exiting_still_counts_in_equity(setup):
     clock.t += 10
     run(bot.step())
     assert CID not in bot.dust
+
+
+def test_stuck_markets_and_their_event_stay_excluded_for_a_while(setup, monkeypatch):
+    from dataclasses import replace
+
+    import pmm.bot as botmod
+
+    bot, client, exchange, journal, clock = setup
+    bot.markets = {CID: replace(market(), event_id="ev1")}
+    for i in range(40):
+        bot._note_pause(CID, clock.t + i * 10, "price moving", market())
+    calls = []
+
+    async def fake_scan(*args, **kwargs):
+        calls.append(kwargs)
+        return [], []
+
+    monkeypatch.setattr(botmod, "scan", fake_scan)
+    run(bot.select_markets())  # marks it stuck
+    bot.markets = {}  # it was swapped out
+    clock.t += 30 * 60
+    run(bot.select_markets())  # 30 min later: still excluded, siblings too
+    assert CID in calls[-1]["exclude"] and "ev1" in calls[-1]["exclude_events"]
+    clock.t += 31 * 60
+    run(bot.select_markets())  # after 61 min it may come back
+    assert CID not in calls[-1]["exclude"] and not calls[-1]["exclude_events"]
+
+
+def test_a_dropped_connection_is_retried_at_once(setup, monkeypatch):
+    bot, client, exchange, journal, clock = setup
+    bot.s.runtime.websocket_guard = False
+
+    class TransportError(Exception):
+        pass
+
+    calls = {"step": 0, "sleep": 0}
+    real_step = bot.step
+
+    async def flaky_step():
+        calls["step"] += 1
+        if calls["step"] == 1:
+            raise TransportError("Request failed")
+        await real_step()
+
+    async def no_select():
+        bot._last_select = clock.t
+
+    async def fake_sleep(_):
+        calls["sleep"] += 1
+
+    bot.step = flaky_step
+    bot.select_markets = no_select
+    monkeypatch.setattr("pmm.bot.asyncio.sleep", fake_sleep)
+    run(bot.run(max_steps=1))
+    assert calls == {"step": 2, "sleep": 0}  # retried without waiting a pass
+
+
+def test_dropped_incumbents_are_logged_with_the_reason(setup, monkeypatch):
+    import pmm.bot as botmod
+    from pmm.selector import Candidate
+
+    bot, client, exchange, journal, clock = setup
+    gone = Candidate(market(), reasons=["book 5.0x wider than the reward band"])
+
+    async def fake_scan(*args, **kwargs):
+        return [], [gone]
+
+    monkeypatch.setattr(botmod, "scan", fake_scan)
+    run(bot.select_markets())
+    assert journal.rows("SELECT kind, detail FROM events WHERE kind = 'dropped'") == [
+        ("dropped", "book 5.0x wider than the reward band")
+    ]
