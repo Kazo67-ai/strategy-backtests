@@ -436,6 +436,8 @@ def test_one_cooldown_right_after_joining_is_not_stuck(setup, monkeypatch):
     monkeypatch.setattr(botmod, "scan", fake_scan)
     run(bot.select_markets())
     assert CID not in seen["exclude"] and CID in seen["incumbents"]
+    # nor is it valued as if it were paused 90% of the time: 9 of the 30-min window
+    assert seen["quote_share"][CID] == pytest.approx(1 - 540 / 1800, abs=0.01)
 
 
 def test_repeat_offenders_stay_out_longer(setup, monkeypatch):

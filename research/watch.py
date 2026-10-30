@@ -151,7 +151,7 @@ class Watcher:
         )
         picked = {c.market.condition_id for c in chosen}
         priced = sorted((c for c in evaluated if c.mid is not None), key=lambda c: c.net_daily, reverse=True)
-        for rank, c in enumerate(priced[:25], 1):
+        for rank, c in enumerate(priced, 1):  # all of them, so the bot's set can be priced too
             self.known.setdefault(c.market.condition_id, c.market)
             self.db.execute(
                 "INSERT INTO scans VALUES (?, ?, ?, ?, ?, ?, ?, ?)",

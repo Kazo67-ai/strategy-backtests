@@ -162,8 +162,10 @@ class Bot:
         self._stuck_until = {c: t for c, t in self._stuck_until.items() if t > now_ts}
         self._stuck_events = {e: t for e, t in self._stuck_events.items() if t > now_ts}
         stuck = frozenset(self._stuck_until)
+        # Over the whole window, like the stuck rule: one cooldown just after joining
+        # read as a 2% quote share and pushed Yashar to $0.21/day in run J.
         quote_share = {
-            cid: 1 - self.paused_fraction(cid)
+            cid: 1 - min(1.0, self.paused_seconds(cid) / window)
             for cid, samples in self._pause_log.items()
             if len(samples) >= 30
         }
@@ -199,7 +201,8 @@ class Bot:
                 self.journal.event("dropped", cid, why)
                 log.info("dropping %s: %s", c.market.question[:60], why)
         for cid in incumbents - kept - {c.market.condition_id for c in evaluated}:
-            self.journal.event("dropped", cid, "not in this scan (filtered before pricing)")
+            why = "not in the reward listing (rewards ended or past the scan limit)"
+            self.journal.event("dropped", cid, why)
         for c in chosen:
             log.info(
                 "quoting %s | pool $%.0f/day | est. $%.2f/day on $%.0f locked",

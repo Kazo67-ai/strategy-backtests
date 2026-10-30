@@ -410,7 +410,11 @@ async def scan(
     # New pools get their own small share of the priced books, so they can't crowd out
     # the established markets.
     snipes = [m for m in passing if m.snipe][:SNIPE_BOOK_LIMIT]
-    shortlist = snipes + [m for m in passing if not m.snipe][: sel.book_limit]
+    # Markets we quote are always priced: run J dropped one unpriced because it ranked
+    # just past the book limit, so the switch margin never got to protect it.
+    held = [m for m in passing if m.condition_id in incumbents and m not in snipes]
+    others = [m for m in passing if not m.snipe and m.condition_id not in incumbents]
+    shortlist = snipes + held + others[: sel.book_limit]
     books = await fetch_books(client, [m.yes_asset for m in shortlist]) if shortlist else {}
     if own_orders:  # live books show our orders; don't count ourselves as competition
         for m in shortlist:

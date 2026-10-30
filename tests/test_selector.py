@@ -308,3 +308,16 @@ def test_scan_does_not_count_our_own_live_orders_as_competition():
     assert seen[0].share == pytest.approx(base[0].share)
     _, counted = asyncio.run(scan(ours, Settings(), D(110)))
     assert counted[0].share < base[0].share  # without stripping we compete with ourselves
+
+
+def test_markets_we_quote_are_always_priced_even_past_the_book_limit():
+    big = reward_market(condition_id="big", rate=50, yes="y1", no="n1")
+    held = reward_market(condition_id="held", rate=10, yes="y2", no="n2")
+    tight = book(bids=(("0.49", 30),), asks=(("0.51", 30),))
+    client = FakeClient({"y1": tight, "y2": tight}, [big, held])
+    s = Settings()
+    s.selection.book_limit = 1
+    _, evaluated = asyncio.run(scan(client, s, D(110)))
+    assert {c.market.condition_id for c in evaluated if c.mid is not None} == {"big"}
+    _, evaluated = asyncio.run(scan(client, s, D(110), incumbents=frozenset({"held"})))
+    assert {c.market.condition_id for c in evaluated if c.mid is not None} == {"big", "held"}
