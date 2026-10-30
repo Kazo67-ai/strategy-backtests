@@ -1,4 +1,4 @@
-# HANDOFF: Polymarket market maker (~€100), state as of 2026-10-30 02:15 UTC
+# HANDOFF: Polymarket market maker (~€100), state as of 2026-10-30 04:10 UTC
 
 Read this first. It supersedes `research/BRIEFING.md` (written at 02:00 UTC the same day).
 Details live in the files linked below.
@@ -391,12 +391,47 @@ The bot rescans every 10 minutes:
   - **Still weaknesses, by decision:** W2 (fixed 3¢ volatility pause), W3 (rescans block quoting), W5 (tick rounding).
 - **Run G** stopped at 02:03 UTC after 65 min: est. rewards $1.89, trading +$0.25, est. total +$2.14, 1 fill. Run H runs on the
   fixed code.
+- **Run H** (all fixes above, `data/h/`), 02:05–04:02 UTC (117 min, ended by its 2 h timeout):
+  - **Result:** est. rewards $2.95, trading $0.00, est. total +$2.95. 0 fills, equity flat at $110, drawdown 0.
+  - **Counts:** 17 markets used, 17 drops, 10 guard pulls (all before a fill), 8 volatility pauses, 6 stuck swaps.
+    3 failed passes, all proxy `httpx.WriteError` wrapped in `TransportError`; each was retried at once and recovered.
+  - **N1 verified:** 0% one-sided quoting.
+  - **Where the money came from:** 62% from three uncontested markets.
+    - Brazil oil-tax courts: $0.72 (20 min quoted).
+    - BBC/Trump defamation: $0.69 (54 min, calm).
+    - Phantom Blade Steam #1: $0.42 (19 min).
+    - The contested Israeli-government markets were steady but paid almost nothing: "formed by Feb 28" made $0.06 in
+      113 min.
+    - Night hours (02–04 UTC) are the best case for uncontested pools, so don't extrapolate this hourly rate to 24 h.
+  - **New finding, S1: the stuck rule fires too early.**
+    - `Bot.paused_fraction` judges a market after only `min_samples=30` passes (5 min at 10 s refresh), not the full
+      30-min window.
+    - So one normal 600 s cooldown right after entry is ">50% paused" and the market is swapped at the next rescan.
+    - That swapped out Phantom Blade (the best earner), plus Yashar, RBNZ and Ben Gurion Nov 30, each within about
+      10 min of entry.
+    - It also blocked Yisrael Beiteinu, a calm market, for 60 min as Yashar's event sibling.
+    - Ben Gurion came back under another date after its 60-min exclusion lapsed and stalled again.
+  - **S1 fixes proposed, NOT implemented** (the user said not to change switching without a go):
+    - judge only after a full window of history, or require at least 2 pauses;
+    - exclude repeat offenders for longer.
+  - **Switching question (user asked, explained only, nothing implemented):**
+    - The bot holds markets because of:
+      - the 10-min rescan;
+      - the 30% incumbent switch margin;
+      - the 3-scan median smoothing;
+      - capital limits;
+      - switching costs (a rescan blocks quoting, and a new market has no reward history yet).
+    - Proposed A/B paper test, waiting for the user's go: 5-min rescan + 10% margin vs current settings, run side by
+      side. S1 could ride along as a third arm.
 
 ## 7. Next steps (in order)
 
-1. **Paper run C is evaluated (§6): the guard fix works.**
-   - The PR for 56ae763, this handoff file and `pmm latency` (§7c) is open; merge it.
-   - Then fix the market flipping and the unlogged pauses (§6 issues 1–2).
+1. **Run H (§6) is evaluated: all review fixes work, 0 fills, est. +$2.95 in 117 min.**
+   - Waiting on the user:
+     - the S1 stuck-rule fix;
+     - the switching A/B test (5-min rescan + 10% margin).
+     Both are described under run H in §6; don't implement either without their go.
+   - PR #2 (latency test, stuck swap, dust, exact fills, review fixes) is open; merge it.
    - Then build mitigations 1–2 from §7b, test-first.
 2. **User, on their own computer** (checklist in docs/GUIDE.md §3; the user already has the steps):
    - check geoblock;
