@@ -387,7 +387,10 @@ class Bot:
             if not cid:
                 self.journal.event("unexplained_balance_change", None, f"fill on unknown asset {asset}")
                 continue
-            mid = mids.get(cid, self.last_mid.get(cid))
+            # The mid when the trade happened: the trade feed can report it minutes late
+            # (run K: a sell at 0.32 was stamped with the 0.45 mid of 5 min later).
+            before = self.journal.mid_before(cid, ts)
+            mid = Decimal(str(before)) if before is not None else mids.get(cid, self.last_mid.get(cid))
             self.journal.fill(Fill(cid, asset, side, price, size, mid, ts, outcome))
             log.info("fill: %s %s %s @ %s (mid %s)", side, size, outcome, price, mid)
 

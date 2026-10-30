@@ -348,7 +348,7 @@ class PaperExchange:
                     size = min(size, self._free_for(order))
                     if size <= 0:
                         continue
-                self._fill(order, size, alive)
+                self._fill(order, size, alive, ts=p.ts)
                 self.print_fills += 1
                 left -= size
 
@@ -385,8 +385,12 @@ class PaperExchange:
         fills, self._fill_log = self._fill_log, []
         return fills
 
-    def _fill(self, order: Order, size: Decimal, alive: bool) -> None:
-        self._fill_log.append((order.asset_id, order.side, order.price, size, self.clock()))
+    def _fill(self, order: Order, size: Decimal, alive: bool, ts: float | None = None) -> None:
+        """``ts`` is when the trade happened: the print's time, which can be minutes before
+        the trade feed reports it."""
+        self._fill_log.append(
+            (order.asset_id, order.side, order.price, size, self.clock() if ts is None else ts)
+        )
         held = self._tokens.get(order.asset_id, ZERO)
         if order.side == "BUY":
             self._cash -= order.price * size

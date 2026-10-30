@@ -490,3 +490,29 @@ def test_guard_reads_a_feed_that_shows_our_own_orders(setup):
     assert run(exchange.open_orders())
     run(bot.on_tick(YES, D("0.48"), D("0.49")))  # someone offers inside our ask
     assert run(exchange.open_orders()) == []
+
+
+def test_a_late_reported_fill_keeps_its_trade_time_and_the_mid_back_then(tmp_path):
+    """Run K: the trade feed reported a print 5 min late; the fill was stamped with the
+    mid of 5 min later (0.45 against a 0.32 sell), which faked a -$2.60 markout."""
+    from pmm.fills import Print
+
+    settings = Settings()
+    settings.quoting.band_fraction = 0.5
+    settings.risk.stop_file = str(tmp_path / "STOP")
+    client = FakeClient({YES: book()})
+    clock = Clock()
+    exchange = PaperExchange(client, D(110), clock=clock)
+    journal = Journal(":memory:")
+    bot = Bot(settings, exchange, client, journal, clock=clock)
+    bot.set_markets([market()])
+    start = clock.t
+    run(bot.step())  # bid 0.48 rests with the mid at 0.50
+    client.books[YES] = book(bids=(("0.50", 100),), asks=(("0.52", 100),))  # mid 0.51, nothing crossed
+    for _ in range(3):
+        clock.t += 10
+        run(bot.step())  # requoted around 0.51: the 0.48 bid is cancelled
+    exchange.apply_prints(market(), [Print(ts=start + 5, yes_price=0.48, direction=-1, size=20.0)])
+    clock.t += 10
+    run(bot.step())
+    assert journal.rows("SELECT ts, price, mid FROM fills") == [(start + 5, 0.48, 0.50)]

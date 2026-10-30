@@ -116,6 +116,15 @@ class Journal:
     def rows(self, sql: str, params: tuple = ()) -> list[tuple]:
         return list(self.db.execute(sql, params))
 
+    def mid_before(self, condition_id: str, ts: float) -> float | None:
+        """Last recorded mid at or before ``ts`` (the mid while an order that filled then rested)."""
+        row = self.db.execute(
+            "SELECT mid FROM snapshots WHERE condition_id = ? AND ts <= ? AND mid IS NOT NULL "
+            "ORDER BY ts DESC LIMIT 1",
+            (condition_id, ts),
+        ).fetchone()
+        return None if row is None else row[0]
+
     def mid_at(self, condition_id: str, ts: float) -> float | None:
         """First recorded mid at or after ``ts``."""
         row = self.db.execute(
