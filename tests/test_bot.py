@@ -516,3 +516,15 @@ def test_a_late_reported_fill_keeps_its_trade_time_and_the_mid_back_then(tmp_pat
     clock.t += 10
     run(bot.step())
     assert journal.rows("SELECT ts, price, mid FROM fills") == [(start + 5, 0.48, 0.50)]
+
+
+def test_a_price_through_our_quote_fills_before_the_guard_pulls(setup):
+    """Run L: a bid at 0.25 appeared over our 0.247 ask. Live, that is a fill at once;
+    paper let the guard cancel the order first."""
+    bot, client, exchange, journal, clock = setup
+    run(bot.step())  # quotes 0.48 / 0.52 around 0.50
+    run(bot.on_tick(YES, D("0.53"), D("0.55")))  # someone bids through our 0.52 ask
+    assert run(exchange.open_orders()) == []  # the guard still pulls the rest
+    clock.t += 10
+    run(bot.step())
+    assert journal.rows("SELECT outcome, side, price FROM fills") == [("NO", "BUY", 0.48)]

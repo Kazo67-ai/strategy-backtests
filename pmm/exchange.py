@@ -364,6 +364,26 @@ class PaperExchange:
                 self._fill(order, order.size, True)
                 self.cross_fills += 1
 
+    def cross_top(self, market: MarketInfo, best_bid: Decimal, best_ask: Decimal) -> None:
+        """Fill orders a live top of book trades through, before the guard may pull them.
+
+        Live, an order priced through ours is matched against ours at once: a bid at 0.25
+        against our 0.247 ask is a fill, not a price move to run from (run L).
+        """
+        book = self._books.get(market.yes_asset)
+        if book is None:
+            return
+        top = Book(
+            bids=(Level(best_bid, Decimal(1)),),
+            asks=(Level(best_ask, Decimal(1)),),
+            tick=book.tick,
+            min_order_size=book.min_order_size,
+        )
+        for order in list(self._orders.values()):
+            if order.asset_id in (market.yes_asset, market.no_asset) and self._crossed(order, market, top):
+                self._fill(order, order.size, True)
+                self.cross_fills += 1
+
     @staticmethod
     def _crossed(order: Order, market: MarketInfo, book: Book) -> bool:
         is_yes = order.asset_id == market.yes_asset

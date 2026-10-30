@@ -674,6 +674,9 @@ class Bot:
         # books a few dust shares flash through the top of book and must not cost 10 min.
         self.guard_fired[condition_id] = self.clock()
         if market is not None:
+            cross = getattr(self.ex, "cross_top", None)  # paper: what live would already have filled
+            if cross is not None:
+                cross(market, best_bid, best_ask)
             await self.ex.cancel_market(market)
             self.resting[condition_id] = []
         self.journal.event("guard", condition_id, f"mid {quoted} -> {mid}")
