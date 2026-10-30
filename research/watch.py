@@ -450,6 +450,21 @@ def _paid_rate(db: sqlite3.Connection, cid: str, start: float, end: float, band_
     return total / len(rows), len(rows)
 
 
+def _bot_rate(db: sqlite3.Connection, cids: set[str], start: float, end: float) -> float:
+    """The bot's own $/day estimate for ``cids`` between two times: each pass's estimate
+    held until the next pass (at most 30 s), summed over markets, divided by the period."""
+    total = 0.0
+    for cid in cids:
+        rows = db.execute(
+            "SELECT ts, est_daily FROM bot.snapshots WHERE condition_id = ? AND ts BETWEEN ? AND ? ORDER BY ts",
+            (cid, start, end),
+        ).fetchall()
+        total += sum(
+            (est or 0.0) * min(nxt - ts, 30.0) for (ts, est), (nxt, _) in zip(rows, rows[1:], strict=False)
+        )
+    return total / (end - start) if end > start else 0.0
+
+
 def paid_report(bot_journal: Path, out: Path) -> None:
     """Switching, judged afterwards: what the bot's set and the scanner's picks would have
     paid over the 30 minutes after each scan, from the competition that actually showed up."""
@@ -479,12 +494,9 @@ def paid_report(bot_journal: Path, out: Path) -> None:
             paid = [_paid_rate(db, c, ts, end) for c in cids]
             known = [r for r, n in paid if r is not None]
             total = sum(known)
-            if label == "bot":  # the bot's own in-market estimate, paused passes included
-                actual = db.execute(
-                    "SELECT AVG(est_daily) * COUNT(DISTINCT condition_id) FROM bot.snapshots WHERE ts BETWEEN ? AND ?",
-                    (ts, end),
-                ).fetchone()[0]
-                extra = f" (bot's own estimate ${actual or 0:.2f})"
+            if label == "bot":  # the bot's own in-market estimate for these markets, paused passes included
+                actual = _bot_rate(db, cids, ts, end)
+                extra = f" (bot's own estimate ${actual:.2f})"
             else:
                 promised = sum(picked.values())
                 extra = f" (promised ${promised:.2f} at the scan)"
