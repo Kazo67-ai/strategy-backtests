@@ -62,7 +62,8 @@ class Watcher:
         self.s = settings
         self.client = client
         self.bot = bot_journal
-        self.db = sqlite3.connect(str(out))
+        self.db = sqlite3.connect(str(out), timeout=30)
+        self.db.execute("PRAGMA journal_mode=WAL")  # status checks and reports read while we write
         self.db.executescript(SCHEMA)
         self.known: dict[str, MarketInfo] = {}
         self.picks: list[str] = []
@@ -97,10 +98,24 @@ class Watcher:
         return quoting, left - quoting
 
     async def refresh_listing(self) -> None:
+        """Every market the bot could pick: the largest pools and the newest (as the selector scans)."""
+        sel = self.s.selection
+        listings = [("rate_per_day", sel.scan_limit)]
+        if sel.snipe_enabled:
+            listings += [("created_at", sel.snipe_scan), ("start_date", sel.snipe_scan)]
+        for order_by, limit in listings:
+            await self._collect(order_by, limit)
+        self.db.commit()
+
+    async def _collect(self, order_by: str, limit: int) -> None:
         now = datetime.now(UTC)
+        seen = 0
         async for rm in self.client.list_reward_markets(
-            order_by="rate_per_day", sort_direction="DESC", page_size=500
+            order_by=order_by, sort_direction="DESC", page_size=min(500, limit)
         ).iter_items():
+            seen += 1
+            if seen > limit:
+                break
             market = market_from_reward(rm, now)
             if market is None:
                 continue
@@ -119,7 +134,6 @@ class Watcher:
                     ),
                 )
             self.known[market.condition_id] = market
-        self.db.commit()
 
     # --- loops --------------------------------------------------------------------
 
