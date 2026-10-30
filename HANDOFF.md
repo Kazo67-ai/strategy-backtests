@@ -1,4 +1,4 @@
-# HANDOFF: Polymarket market maker (~€100), state as of 2026-10-30 17:05 UTC
+# HANDOFF: Polymarket market maker (~€100), state as of 2026-10-30 17:40 UTC
 
 Read this first. It supersedes `research/BRIEFING.md` (written at 02:00 UTC the same day).
 Details live in the files linked below.
@@ -585,6 +585,28 @@ trading +$0.80 realized, est. total +$1.59, 2 fills.
     one after the other, never together.
   - The best hour of the day: about $5.20/h of estimated rewards, +$2.39 net after the bad fill. Daytime, mostly
     uncontested pools; estimates only.
+- **Then both runs halted on the $10 daily loss limit at 17:34 UTC.** These were real (paper) losses, not a bug: the
+  equity matches the positions.
+  - 93 min in total: est. rewards about $6.45, trading −$10.40, net about −$3.95 in each run.
+  - Four fills, each one taker sweeping our quote just before a jump:
+
+    | Market | Fill | Then | P&L |
+    |---|---|---|---|
+    | Bank of Brazil "increase" | ask 0.46 | 0.425 → 0.595 | −$2.80 |
+    | Justin Bieber halftime | bid 0.28 | 0.32 → 0.075 | −$4.10 |
+    | Pacifica token "by March" | bid 0.73 | 0.765 → 0.585 | −$2.90 |
+    | Bank of Japan | | | −$0.60 |
+
+  - **Pattern of the day:** the thin, uncontested pools pay the best rewards because nobody else wants to quote them.
+    When news comes, we are the only liquidity, so we are the counterparty of the informed trade. Every −$2 to −$5
+    loss today came from such markets: Trump approval (−$4.60), MetaMask (−$6.80), Brazil, Bieber, Pacifica.
+  - **Open question for the user:** how to cut this adverse selection. Options:
+    - exclude announcement-type markets (performer appearances, token launches, approval-rating thresholds);
+    - wider quotes in uncontested pools;
+    - exclude a market or event for 24 h after an adverse fill;
+    - a smaller daily loss limit per market.
+- **W2 A/B over the full 93 min:** Q skipped 2 flashes. That gave 9 vs 11 cooldowns, 295 vs 288 min quoting, 128 vs
+  136 min paused and +$0.08 in rewards. A small gain, as expected.
 
 ## 7. Next steps (in order)
 
