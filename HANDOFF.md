@@ -1,4 +1,4 @@
-# HANDOFF: Polymarket market maker (~€100), state as of 2026-10-30 01:00 UTC
+# HANDOFF: Polymarket market maker (~€100), state as of 2026-10-30 01:35 UTC
 
 Read this first. It supersedes `research/BRIEFING.md` (written at 02:00 UTC the same day).
 Details live in the files linked below.
@@ -323,6 +323,48 @@ The bot rescans every 10 minutes:
      " doubles ", "win the match".
 - **Known limitation:** stuck-market memory lives in the process, so a restart forgets it. Run F re-picked the
   Brazil-courts family right after a restart. Persist `_stuck_until` / `_stuck_events` in the journal.
+
+- **Run G** (sports excluded, from 00:58 UTC): at 34 min, est. rewards $0.97, trading +$1.00, 1 fill.
+  - The fill: 50 NO in Israel x Iran ceasefire Nov 4, bought at 0.14 when the NO mid was about 0.16. It held for
+    20+ minutes, so it was not informed flow.
+  - Stuck swaps worked: Ben Gurion, then Brazil courts. Event siblings were excluded.
+  - Proxy drops were retried at once, with no lost passes.
+- **Code review of all `pmm/` files** (2026-10-30 ~01:35 UTC). New findings, in priority order:
+  - **N1, bug, confirmed in run G: budget split mismatch causes one-sided quoting.**
+    - Selection checks capital against the *total* deployable cash. A $46 market (min size 50) fits there.
+    - But `bot.step` splits the buy budget *equally* (`per_market = buy_budget / len(markets)`, about $22 each).
+      `_fit_budget` then drops one of the two buys.
+    - Run G's ceasefire market was quoted **one-sided in 57% of its passes**. That earns a third of the planned
+      two-sided score (mid inside 0.10–0.90) and gets fills from one direction only. Its 50-share fill was exactly
+      that side.
+    - Fix: give each chosen market its planned capital (keep `Candidate.capital` per condition id in the bot) plus
+      a share of what's left. Or have `choose()` reject markets whose capital exceeds an equal split.
+  - **N2, ranking bias: unmeasured candidates look cost-free.**
+    - `measure_costs` replays only the top `measure_limit` (10) eligible candidates. The rest keep
+      `trading_daily = None`, i.e. no trading cost, while measured ones carry theirs.
+    - Stuck and same-event exclusions are applied *after* measurement, so excluded markets use up replay slots.
+    - Fix: apply the exclusions before `measure_costs`, and charge `unmeasured_cost_per_day` to every eligible
+      candidate that wasn't replayed.
+  - **N3, paper only, minor:** late prints can fill already-cancelled orders (`PaperExchange._dead`) whose cash or
+    tokens were reused by the replacement order. Paper cash or tokens can briefly go negative. Live is unaffected.
+  - **Still open from before:**
+    - B3: the fill price is attributed to the *current* order after a requote. Use exact fills: live
+      `list_account_trades`, paper `PaperExchange` fill records.
+    - L1: stuck memory is lost on restart.
+    - W2: fixed 3¢ volatility pause.
+    - W3: rescans block quoting about 9% of the time.
+    - W5: tick rounding.
+    - `sim.replay_trades` still uses a fixed `guard_move`.
+    - `LiveExchange.place` uses `place_limit_order`, which may send an approval transaction on an allowance
+      rejection. Fine for a funded account, but `pmm check` / `setup-approvals` should run first.
+  - **Reviewed and fine:**
+    - quoting.py (prices on the tick grid, never crossing, exit sizes floored);
+    - rewards.py (matches the official formula);
+    - risk.py, journal.py, fills.py, latency.py (safety rules tested);
+    - config loading (unknown keys rejected);
+    - dust valuation;
+    - the stuck/pause logic;
+    - the retry path.
 
 ## 7. Next steps (in order)
 
