@@ -35,7 +35,7 @@ from pmm.config import load_settings
 from pmm.exchange import fetch_books
 from pmm.fills import print_from_trade
 from pmm.models import MarketInfo
-from pmm.rewards import adjusted_mid, competitor_scores
+from pmm.rewards import adjusted_mid, competitor_scores, estimated_share, order_score
 from pmm.selector import RewardSmoother, market_from_reward, scan, tagged_condition_ids
 
 log = logging.getLogger("watch")
@@ -420,6 +420,87 @@ def report(bot_journal: Path, out: Path, vol_limit: float = 0.03) -> None:
                 )
 
 
+def _paid_rate(db: sqlite3.Connection, cid: str, start: float, end: float, band_fraction: float = 0.6):
+    """What a standard two-sided quote would have earned, $/day, from the competition the
+    scanner actually saw between ``start`` and ``end`` (not the snapshot at pick time).
+
+    Passes where the mid covered 3c within 2 min count as paused (zero), like the bot.
+    Returns (rate, samples) or (None, 0) without samples.
+    """
+    m = db.execute("SELECT max_spread, min_size, daily_rate FROM markets WHERE cid = ?", (cid,)).fetchone()
+    if m is None:
+        return None, 0
+    v, size, rate = m
+    mine = order_score(v, v * band_fraction, size)
+    rows = db.execute(
+        "SELECT ts, mid, q_one, q_two FROM samples WHERE cid = ? AND ts BETWEEN ? AND ? AND mid IS NOT NULL "
+        "ORDER BY ts",
+        (cid, start, end),
+    ).fetchall()
+    if not rows:
+        return None, 0
+    total, cool_until = 0.0, 0.0
+    for i, (ts, mid, q1, q2) in enumerate(rows):
+        recent = [r[1] for r in rows[: i + 1] if ts - r[0] <= 120]
+        if max(recent) - min(recent) >= 0.03 - 1e-9:
+            cool_until = ts + 600
+        if ts < cool_until:
+            continue
+        total += estimated_share((mine, mine), (q1 or 0.0, q2 or 0.0), mid) * rate
+    return total / len(rows), len(rows)
+
+
+def paid_report(bot_journal: Path, out: Path) -> None:
+    """Switching, judged afterwards: what the bot's set and the scanner's picks would have
+    paid over the 30 minutes after each scan, from the competition that actually showed up."""
+    db = sqlite3.connect(str(out), timeout=30)
+    db.execute(f"ATTACH DATABASE 'file:{bot_journal}?mode=ro' AS bot")
+    q = dict(db.execute("SELECT cid, question FROM markets"))
+    last = db.execute("SELECT MAX(ts) FROM samples").fetchone()[0] or 0.0
+    print("\n4. What each set actually paid in the 30 min after a scan (standard quote, real competition)")
+    totals = {"picked": [0.0, 0.0], "bot": [0.0, 0.0]}
+    for (ts,) in db.execute("SELECT DISTINCT ts FROM scans ORDER BY ts").fetchall():
+        end = min(ts + 1800, last)
+        if end - ts < 600:
+            continue  # not enough time after this scan yet
+        picked = {
+            c: e
+            for c, e, chosen in db.execute("SELECT cid, net_daily, chosen FROM scans WHERE ts = ?", (ts,))
+            if chosen
+        }
+        held = {
+            c
+            for (c,) in db.execute(
+                "SELECT DISTINCT condition_id FROM bot.snapshots WHERE ts BETWEEN ? AND ?", (ts - 30, ts + 30)
+            )
+        }
+        line = []
+        for label, cids in (("picked", set(picked)), ("bot", held)):
+            paid = [_paid_rate(db, c, ts, end) for c in cids]
+            known = [r for r, n in paid if r is not None]
+            total = sum(known)
+            if label == "bot":  # the bot's own in-market estimate, paused passes included
+                actual = db.execute(
+                    "SELECT AVG(est_daily) * COUNT(DISTINCT condition_id) FROM bot.snapshots WHERE ts BETWEEN ? AND ?",
+                    (ts, end),
+                ).fetchone()[0]
+                extra = f" (bot's own estimate ${actual or 0:.2f})"
+            else:
+                promised = sum(picked.values())
+                extra = f" (promised ${promised:.2f} at the scan)"
+            totals[label][0] += total * (end - ts) / 86400
+            totals[label][1] += (end - ts) / 86400
+            line.append(f"{label} ${total:6.2f}/day{extra}, {len(known)}/{len(cids)} sampled")
+        print(f"  {datetime.fromtimestamp(ts, UTC):%H:%M} " + " | ".join(line))
+    for label, (earned, days) in totals.items():
+        if days:
+            print(f"  {label}: average ${earned / days:.2f}/day over the scans above")
+    for c in sorted({c for (c,) in db.execute("SELECT cid FROM scans WHERE chosen = 1")}):
+        rate, n = _paid_rate(db, c, 0, last)
+        if rate is not None:
+            print(f"    {(q.get(c) or c)[:60]:60} paid ${rate:6.2f}/day over {n} samples")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--config", type=Path, default=Path("config.toml"))
@@ -431,6 +512,7 @@ def main() -> None:
     logging.getLogger("httpx").setLevel(logging.WARNING)
     if args.report:
         report(args.journal, args.out)
+        paid_report(args.journal, args.out)
         return
     settings = load_settings(args.config)
 
