@@ -35,6 +35,16 @@ DEFAULT_EXCLUDES = [
     # Weekly TV eliminations (e.g. Dancing With The Stars) jump at every broadcast.
     " eliminated ",
     " debut ",
+    # Tournament rounds (tennis, pickleball, ...): matches play live and prices jump to 0/1 in
+    # minutes (run F: 0.80 -> 0.42 in one jump). Backup for the sports tag filter below.
+    " advance to the ",
+    "round of 16",
+    "round of 32",
+    "quarterfinal",
+    "semifinal",
+    " singles ",
+    " doubles ",
+    "win the match",
 ]
 
 
@@ -81,6 +91,8 @@ class SelectionSettings:
     scan_limit: int = 3000  # the best $ per $ locked sat in $10-50/day pools, below the top 500
     book_limit: int = 150
     exclude_keywords: list[str] = field(default_factory=lambda: list(DEFAULT_EXCLUDES))
+    # Polymarket tags whose reward markets are skipped (live sports move faster than any guard)
+    exclude_tag_slugs: list[str] = field(default_factory=lambda: ["sports", "esports"])
     include_keywords: list[str] = field(default_factory=list)  # set to specialise
     pinned_condition_ids: list[str] = field(default_factory=list)  # always trade these
     reselect_minutes: float = 60

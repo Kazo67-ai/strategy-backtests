@@ -274,6 +274,33 @@ def choose(
     return chosen
 
 
+async def tagged_condition_ids(client: Any, settings: Settings) -> frozenset[str]:
+    """Condition ids of reward markets carrying an excluded tag (e.g. sports).
+
+    Mirrors the main scan: the largest pools by rate plus the newest ones.
+    """
+    sel = settings.selection
+    if not sel.exclude_tag_slugs:
+        return frozenset()
+    ids: set[str] = set()
+    listings = [
+        ("rate_per_day", sel.scan_limit),
+        ("created_at", sel.snipe_scan),
+        ("start_date", sel.snipe_scan),
+    ]
+    for order_by, limit in listings:
+        seen = 0
+        listing = client.list_reward_markets(
+            tag_slugs=list(sel.exclude_tag_slugs), order_by=order_by, sort_direction="DESC", page_size=500
+        )
+        async for reward_market in listing.iter_items():
+            ids.add(str(reward_market.condition_id))
+            seen += 1
+            if seen >= limit:
+                break
+    return frozenset(ids)
+
+
 def apply_quote_share(candidates: list[Candidate], settings: Settings, quote_share: dict[str, float]) -> None:
     """Scale expected reward by the share of time the market actually quotes.
 
@@ -319,6 +346,7 @@ async def scan(
     exclude: frozenset[str] = frozenset(),
     exclude_events: frozenset[str] = frozenset(),
     quote_share: dict[str, float] | None = None,
+    excluded_tagged: frozenset[str] | None = None,
 ) -> tuple[list[Candidate], list[Candidate]]:
     """Return (chosen, every evaluated candidate) using live public data."""
     now = now or datetime.now(UTC)
@@ -349,8 +377,14 @@ async def scan(
             yes_price = next(
                 (t.price for t in reward_market.tokens if str(t.asset_id) == market.yes_asset), None
             )
-            pre.append((market, prefilter(market, yes_price, settings, now)))
+            reasons = prefilter(market, yes_price, settings, now)
+            if market.condition_id in tagged:
+                reasons.append(f"tagged {'/'.join(sel.exclude_tag_slugs)}")
+            pre.append((market, reasons))
 
+    tagged = excluded_tagged
+    if tagged is None:
+        tagged = await tagged_condition_ids(client, settings)
     await collect(paginator, sel.scan_limit)
     if sel.snipe_enabled:
         # Small new pools sort far below the largest ones; look at the newest directly.

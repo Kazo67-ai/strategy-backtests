@@ -243,3 +243,28 @@ def test_quote_share_discounts_markets_that_pause_a_lot():
     assert contested.expected_daily == 3.0  # no history, contested: unchanged
     assert alone.expected_daily == pytest.approx(100 * s.selection.uncontested_quote_share)
     assert known.expected_daily == pytest.approx(25.0)  # our own history wins over the prior
+
+
+def test_markets_with_an_excluded_tag_are_skipped():
+    tennis = reward_market(
+        condition_id="0x" + "ee" * 32, question="Will X reach the next stage?", yes="77", no="78"
+    )
+    client = FakeClient(
+        {
+            YES: book(bids=(("0.49", 30),), asks=(("0.51", 30),)),
+            "77": book(bids=(("0.49", 30),), asks=(("0.51", 30),)),
+        },
+        [reward_market(), tennis],
+    )
+    client.tagged = [tennis]  # Polymarket tags it "sports"
+    chosen, evaluated = asyncio.run(scan(client, Settings(), D(110)))
+    assert [c.market.yes_asset for c in chosen] == [YES]
+    assert any("tagged sports" in r for c in evaluated for r in c.reasons)
+
+
+def test_tournament_round_questions_are_excluded_by_keyword():
+    s = Settings()
+    m = market_from_reward(
+        reward_market(question="Will Genie Bouchard advance to the Quarterfinals in Women's Singles?"), NOW
+    )
+    assert any("excluded keyword" in r for r in prefilter(m, D("0.5"), s, NOW))

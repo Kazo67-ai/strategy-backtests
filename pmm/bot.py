@@ -34,12 +34,13 @@ from pmm.models import ONE, ZERO, Fill, Inventory, MarketInfo, Order
 from pmm.quoting import build_quotes, reconcile
 from pmm.rewards import adjusted_mid, competitor_scores, estimated_share, side_scores
 from pmm.risk import RiskManager
-from pmm.selector import RewardSmoother, scan
+from pmm.selector import RewardSmoother, scan, tagged_condition_ids
 
 log = logging.getLogger(__name__)
 HEARTBEAT_SECONDS = 4.0
 SCORING_CHECK_SECONDS = 300.0
 MAX_CONSECUTIVE_ERRORS = 5
+TAG_CACHE_SECONDS = 3600.0
 
 
 class Bot:
@@ -87,6 +88,7 @@ class Bot:
         self.dust: dict[str, MarketInfo] = {}
         self._stuck_until: dict[str, float] = {}  # condition id -> excluded until (clock)
         self._stuck_events: dict[str, float] = {}  # event id -> excluded until (clock)
+        self._tagged: tuple[float, frozenset[str]] | None = None  # (fetched at, excluded-tag ids)
 
     # --- market set ----------------------------------------------------------------
 
@@ -126,6 +128,9 @@ class Bot:
         }
         incumbents = frozenset(self.markets)
         try:
+            # Tags rarely change: refresh the excluded-tag market list once an hour.
+            if self._tagged is None or now_ts - self._tagged[0] > TAG_CACHE_SECONDS:
+                self._tagged = (now_ts, await tagged_condition_ids(self.data, self.s))
             chosen, evaluated = await scan(
                 self.data,
                 self.s,
@@ -136,6 +141,7 @@ class Bot:
                 exclude=stuck,
                 exclude_events=frozenset(self._stuck_events),
                 quote_share=quote_share,
+                excluded_tagged=self._tagged[1],
             )
         except Exception as error:
             log.warning("market scan failed, keeping current markets: %s", error)

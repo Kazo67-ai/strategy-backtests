@@ -1,4 +1,4 @@
-# HANDOFF: Polymarket market maker (~€100), state as of 2026-10-30 00:45 UTC
+# HANDOFF: Polymarket market maker (~€100), state as of 2026-10-30 01:00 UTC
 
 Read this first. It supersedes `research/BRIEFING.md` (written at 02:00 UTC the same day).
 Details live in the files linked below.
@@ -304,6 +304,25 @@ The bot rescans every 10 minutes:
     - **W3, rescans block quoting about 9% of the time.** Resting orders stay in the book and the guard keeps
       watching, so the reward impact is small. A background scan needs careful concurrency work. Later.
     - **W5, tick rounding.** Small reward loss. Later.
+
+- **Run F** (with B1/W1/W4/W6 fixes, 00:36–00:58 UTC):
+  - About $1.4 est. rewards in 15 min, 0 fills. The discount worked: an empty $200/day pool was planned at $40, not
+    $100. The `dropped` log worked: "Israel x Iran ceasefire: moved +0.12 in 24h".
+  - **But the bot drifted into live sports.** Pickleball "advance to the Quarterfinals / Round of 16" markets:
+    - Sofia Sewing jumped **0.80 → 0.42 in one move**. The guard pulled first, then it was swapped out as stuck.
+    - Cause: the exclude list only caught "vs."-style sports questions.
+    - The end-date filter uses the tournament's end, not the match day.
+    - Their night books looked uncontested.
+    - The W1 discount on empty $200 pools made $50/day pools like these relatively more attractive.
+- **Fix: sports excluded two ways** (122 tests):
+  1. **Tag filter:** `selection.exclude_tag_slugs = ["sports", "esports"]`. `tagged_condition_ids()` reads Polymarket's
+     own tags via `list_reward_markets(tag_slugs=...)`, covering the top 3,000 by rate plus the newest 200 by
+     created_at and start_date. Verified: the "sports" tag covers all the pickleball markets. The bot caches the list
+     for 1 h (`TAG_CACHE_SECONDS`); the fetch costs about 20 s per hour.
+  2. **Keyword backup:** " advance to the ", "round of 16/32", "quarterfinal", "semifinal", " singles ",
+     " doubles ", "win the match".
+- **Known limitation:** stuck-market memory lives in the process, so a restart forgets it. Run F re-picked the
+  Brazil-courts family right after a restart. Persist `_stuck_until` / `_stuck_events` in the journal.
 
 ## 7. Next steps (in order)
 
