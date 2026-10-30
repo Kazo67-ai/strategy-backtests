@@ -1,4 +1,4 @@
-# HANDOFF: Polymarket market maker (~€100), state as of 2026-10-30 15:10 UTC
+# HANDOFF: Polymarket market maker (~€100), state as of 2026-10-30 16:05 UTC
 
 Read this first. It supersedes `research/BRIEFING.md` (written at 02:00 UTC the same day).
 Details live in the files linked below.
@@ -543,7 +543,28 @@ trading +$0.80 realized, est. total +$1.59, 2 fills.
   - paused time 263 → 251 min;
   - no real print reached our quotes in the 13 freed minutes. That sample is small.
 - `sim.replay_trades` keeps the one-pass rule. It works on one-minute mids built from trades, which don't flicker.
-- **Live A/B:** run O (the fix) runs next to run N (the old rule, started before the change) from 15:07 UTC.
+- **Live A/B, first try:** run O (the fix) ran next to run N (the old rule) from 15:07 UTC. It ended after 50 min, when
+  run N halted on the bug below.
+  - 50 min: N earned $2.11 est. with 5 cooldowns; O earned $1.84 with 6 cooldowns, all confirmed real moves.
+  - No flash happened, so the fix had nothing to save.
+
+**Runs N/O (15:07–16:00) found two problems** (commit b55746f):
+- **Late fill after leaving a market (bug):**
+  - Run N dropped MetaMask "by June" at 15:56:45. At 15:57:30 the trade feed reported a fill on an order from before.
+  - Nothing tracked the market, so its 20 NO shares counted as $0. Equity read $96.20 (the real figure was about
+    $106) and the $10 daily loss limit halted the bot on a loss that did not exist.
+  - Live, the shares would also never have been sold.
+  - Fix: `Bot._known` remembers every market quoted. A fill on one we left puts it back into exit mode (`revived`
+    event), checked at the start of each pass and after the books are read, so the shares are valued and sold.
+- **Correlated markets (risk):**
+  - Both runs held MetaMask "by March 31" and "by June 30" (same event). At about 15:55 MetaMask-token news moved
+    YES 0.175 → 0.33 and 0.26 → 0.51.
+  - Buyers took our offers on the way up in both markets: −$6.80 in each run. That's ordinary adverse selection on
+    news; the guard can't stop a fill that happens in the same instant as the jump.
+  - New `selection.max_markets_per_event = 1`, so one news item hits at most one market.
+- **Second A/B (from about 16:03 UTC), on identical new code:** run P has `vol_confirm = false` (old rule) and run Q has
+  `vol_confirm = true` (the fix), each with a side scanner. Compare them with
+  `python scratchpad/compare_ab.py data/p data/q` (a copy is in the session scratchpad).
 
 ## 7. Next steps (in order)
 
