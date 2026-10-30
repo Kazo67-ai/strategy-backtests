@@ -1,4 +1,4 @@
-# HANDOFF: Polymarket market maker (~€100), state as of 2026-10-30 14:50 UTC
+# HANDOFF: Polymarket market maker (~€100), state as of 2026-10-30 15:10 UTC
 
 Read this first. It supersedes `research/BRIEFING.md` (written at 02:00 UTC the same day).
 Details live in the files linked below.
@@ -523,6 +523,27 @@ trading +$0.80 realized, est. total +$1.59, 2 fills.
 - **Switching (scanner section 4, 3 scans):** picks $66/day, bot $68/day. At the 14:23 scan the picks paid $47 against
   $96 promised, while the bot's set paid $63. Holding was right.
 - The report's "bot's own estimate" column is now time-weighted (commit 07710a7).
+
+**W2 fix: a pause needs the move to hold** (user request; commit c0ca2d3):
+- **Problem:** in thin books one order flashing or flickering at the top moved the size-adjusted mid 3¢ and back
+  within a pass, and each cost a 10-min pause.
+  - Run L: a ~10 s flash bid in ISM.
+  - Run N: an ask flipping 0.65/0.73 in Anthropic "#2 AI lab", which cost about $0.34 of rewards while the scanner
+    saw the price flat.
+- **The rule now:**
+  - A 3¢ move within 120 s marks the market *unconfirmed* (`RiskManager.unconfirmed`, pause reason "price jumped,
+    checking it holds"). It doesn't quote that pass.
+  - If the next pass still shows the move, the 10-min cooldown starts as before.
+  - If the price came back, the flash is dropped from the window and quoting resumes.
+  - A real move is never quoted into. It just pauses one pass later.
+  - `risk.vol_confirm = false` restores the old rule.
+  - The journal logs a `pause_change` event when a held-back move is confirmed.
+- **Replay on all journaled mids of runs D–N** (`research/pause_replay.py`):
+  - cooldowns 33 → 30, exactly the three flashes (Israel×Iran in run E, ISM in run L, Anthropic in run N);
+  - paused time 263 → 251 min;
+  - no real print reached our quotes in the 13 freed minutes. That sample is small.
+- `sim.replay_trades` keeps the one-pass rule. It works on one-minute mids built from trades, which don't flicker.
+- **Live A/B:** run O (the fix) runs next to run N (the old rule, started before the change) from 15:07 UTC.
 
 ## 7. Next steps (in order)
 
