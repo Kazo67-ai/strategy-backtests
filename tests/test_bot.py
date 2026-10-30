@@ -538,3 +538,17 @@ def test_an_empty_book_has_no_price_to_quote_around(setup):
     run(bot.step())
     assert run(exchange.open_orders()) == []
     assert ("pause",) in journal.rows("SELECT kind FROM events")
+
+
+def test_a_flash_in_the_book_holds_quotes_for_one_pass_only(setup):
+    bot, client, exchange, journal, clock = setup
+    run(bot.step())  # quotes around 0.50
+    client.books[YES] = book(bids=(("0.49", 100),), asks=(("0.58", 100),))  # an ask flashes: mid 0.535
+    clock.t += 10
+    run(bot.step())
+    assert run(exchange.open_orders()) == []  # held back while it's unconfirmed
+    client.books[YES] = book()  # gone again
+    clock.t += 10
+    run(bot.step())
+    assert len(run(exchange.open_orders())) == 2  # quoting again after one pass, no 10-min pause
+    assert not bot.risk.cooling_down(CID, clock.t)

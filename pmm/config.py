@@ -135,6 +135,7 @@ class RiskSettings:
     max_daily_loss_usd: Decimal = Decimal(10)
     vol_window_seconds: float = 120
     vol_move_limit: float = 0.03
+    vol_confirm: bool = True  # a move must still be there on the next pass to start a cooldown
     cooldown_seconds: float = 600
     guard_move: float = 0.03  # websocket guard pulls quotes when the mid moves this far...
     guard_fraction: float = 0.7  # ...or this fraction of the way to our nearest order, if less

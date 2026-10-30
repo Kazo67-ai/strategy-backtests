@@ -63,6 +63,7 @@ unmeasured_cost_per_day = 0.25    # charged when a market has no trade history
 max_daily_loss_usd = 10     # mark-to-mid loss per UTC day that stops the bot
 vol_window_seconds = 120
 vol_move_limit = 0.03       # mid range within the window that triggers a cooldown
+vol_confirm = true          # ...only if the move is still there on the next pass (flashes don't count)
 cooldown_seconds = 600
 guard_move = 0.03           # websocket guard: jump that pulls quotes immediately...
 guard_fraction = 0.7        # ...or 70% of the way to our nearest order, whichever is smaller

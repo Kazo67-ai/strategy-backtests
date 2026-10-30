@@ -26,8 +26,47 @@ def test_volatility_triggers_cooldown():
     r.record_mid("m", 0.51, 10)
     assert not r.cooling_down("m", 11)
     r.record_mid("m", 0.54, 20)
-    assert r.cooling_down("m", 21)
+    assert r.unconfirmed("m") and not r.cooling_down("m", 21)  # held back, not yet paused
+    r.record_mid("m", 0.54, 30)  # still there on the next pass: a real move
+    assert r.cooling_down("m", 31) and not r.unconfirmed("m")
     assert not r.cooling_down("m", 400)
+
+
+def test_without_confirmation_one_pass_is_enough():
+    r = manager(vol_window_seconds=60, vol_move_limit=0.03, cooldown_seconds=300, vol_confirm=False)
+    r.record_mid("m", 0.50, 0)
+    r.record_mid("m", 0.54, 10)
+    assert r.cooling_down("m", 11)
+
+
+def test_a_flash_that_reverts_costs_one_pass_not_a_cooldown():
+    """Run L: a bid flashed for ~10 s and moved the mid 0.2285 -> 0.2625 -> 0.2285."""
+    r = manager(vol_window_seconds=120, vol_move_limit=0.03)
+    r.record_mid("m", 0.2285, 0)
+    r.record_mid("m", 0.2625, 10)
+    assert r.unconfirmed("m")
+    r.record_mid("m", 0.2285, 20)
+    assert not r.unconfirmed("m") and not r.cooling_down("m", 21)
+    r.record_mid("m", 0.2285, 30)  # the flash is forgotten, it can't trigger the window later
+    assert not r.unconfirmed("m") and not r.cooling_down("m", 31)
+
+
+def test_a_flickering_level_never_starts_a_cooldown():
+    """Run N: one ask flipping 0.65 / 0.73 moved the size-adjusted mid 0.58 / 0.61."""
+    r = manager(vol_window_seconds=120, vol_move_limit=0.03)
+    held = 0
+    for i, mid in enumerate([0.57, 0.58, 0.61, 0.58, 0.58, 0.61, 0.58, 0.61, 0.58, 0.58]):
+        r.record_mid("m", mid, i * 10)
+        assert not r.cooling_down("m", i * 10 + 1)
+        held += r.unconfirmed("m")
+    assert held == 3  # one pass held back per flicker
+
+
+def test_a_steady_trend_still_pauses():
+    r = manager(vol_window_seconds=120, vol_move_limit=0.03)
+    for i, mid in enumerate([0.50, 0.51, 0.52, 0.53, 0.54]):
+        r.record_mid("m", mid, i * 10)
+    assert r.cooling_down("m", 41)
 
 
 def test_old_prices_leave_the_window():

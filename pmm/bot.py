@@ -276,6 +276,8 @@ class Bot:
                 self.risk.record_mid(cid, float(mid), ts)
                 if self.risk.cooling_down(cid, ts):
                     reason = "price moving, cooling down"
+                elif self.risk.unconfirmed(cid):
+                    reason = "price jumped, checking it holds"
                 else:
                     reason = self.risk.blackout(market, now)
             self._note_pause(cid, ts, reason, market)
@@ -429,6 +431,9 @@ class Bot:
         if reason is not None and before is None:
             self.journal.event("pause", cid, reason)
             log.info("paused %s: %s", market.question[:60], reason)
+        elif reason is not None and reason != before:  # e.g. a jump confirmed into a cooldown
+            self.journal.event("pause_change", cid, reason)
+            log.info("still paused %s: %s", market.question[:60], reason)
         elif reason is None and before is not None:
             self.journal.event("resume", cid, "")
             log.info("resumed %s", market.question[:60])
