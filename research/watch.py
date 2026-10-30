@@ -117,23 +117,25 @@ class Watcher:
             if seen > limit:
                 break
             market = market_from_reward(rm, now)
-            if market is None:
-                continue
-            if market.condition_id not in self.known:
-                self.db.execute(
-                    "INSERT OR REPLACE INTO markets VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        market.condition_id,
-                        market.question,
-                        market.yes_asset,
-                        market.no_asset,
-                        float(market.reward_min_size),
-                        float(market.reward_max_spread),
-                        float(market.daily_rate),
-                        market.event_id,
-                    ),
-                )
-            self.known[market.condition_id] = market
+            if market is not None:
+                self._remember(market)
+
+    def _remember(self, market: MarketInfo) -> None:
+        if market.condition_id not in self.known:
+            self.db.execute(
+                "INSERT OR REPLACE INTO markets VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    market.condition_id,
+                    market.question,
+                    market.yes_asset,
+                    market.no_asset,
+                    float(market.reward_min_size),
+                    float(market.reward_max_spread),
+                    float(market.daily_rate),
+                    market.event_id,
+                ),
+            )
+        self.known[market.condition_id] = market
 
     # --- loops --------------------------------------------------------------------
 
@@ -152,7 +154,8 @@ class Watcher:
         picked = {c.market.condition_id for c in chosen}
         priced = sorted((c for c in evaluated if c.mid is not None), key=lambda c: c.net_daily, reverse=True)
         for rank, c in enumerate(priced, 1):  # all of them, so the bot's set can be priced too
-            self.known.setdefault(c.market.condition_id, c.market)
+            if c.market.condition_id not in self.known:  # e.g. a pool created since the listing
+                self._remember(c.market)
             self.db.execute(
                 "INSERT INTO scans VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (
