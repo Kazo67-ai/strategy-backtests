@@ -361,3 +361,21 @@ def test_one_market_per_event():
     assert chosen == {"mar", "snb"}
     s.selection.max_markets_per_event = 2
     assert {c.market.condition_id for c in choose([march, june, other], s, D(88))} == {"mar", "jun", "snb"}
+
+
+def test_liquid_and_thin_market_filters():
+    from dataclasses import replace
+
+    crowded = book(bids=(("0.49", 500),), asks=(("0.51", 500),))  # others dominate the band
+    empty = book(bids=(("0.40", 100),), asks=(("0.60", 100),))  # nobody else in the band
+    m = replace(market(), volume_24h=D(5000))
+    liquid = Settings()
+    liquid.selection.max_share = 0.3
+    assert not any("uncontested" in r for r in evaluate(m, crowded, liquid, D(110)).reasons)
+    assert any("uncontested" in r for r in evaluate(m, empty, liquid, D(110)).reasons)
+    thin = Settings()
+    thin.selection.min_share = 0.3
+    assert any("contested" in r for r in evaluate(m, crowded, thin, D(110)).reasons)
+    assert not any("contested" in r for r in evaluate(m, empty, thin, D(110)).reasons)
+    liquid.selection.min_volume_24h = 10000
+    assert any("thin trading" in r for r in evaluate(m, crowded, liquid, D(110)).reasons)

@@ -32,7 +32,14 @@ from pmm.exchange import Exchange
 from pmm.journal import Journal
 from pmm.models import ONE, ZERO, Fill, Inventory, MarketInfo, Order
 from pmm.quoting import build_quotes, reconcile
-from pmm.rewards import adjusted_mid, competitor_scores, estimated_share, side_scores, strip_orders
+from pmm.rewards import (
+    adjusted_mid,
+    competitor_scores,
+    estimated_share,
+    order_score,
+    side_scores,
+    strip_orders,
+)
 from pmm.risk import RiskManager
 from pmm.selector import RewardSmoother, no_price, scan, tagged_condition_ids
 
@@ -321,7 +328,7 @@ class Bot:
                 market,
                 book,
                 inventories[cid],
-                self._params_for(market),
+                self._alone_params(market, book, mid, self._params_for(market)),
                 budgets.get(cid, ZERO),
                 exit_only=exit_only,
             )
@@ -451,6 +458,7 @@ class Bot:
             mid = Decimal(str(before)) if before is not None else mids.get(cid, self.last_mid.get(cid))
             self.journal.fill(Fill(cid, asset, side, price, size, mid, ts, outcome))
             log.info("fill: %s %s %s @ %s (mid %s)", side, size, outcome, price, mid)
+            self._burn(cid, self.clock())
 
     async def _dust_value(self, dust: dict[str, MarketInfo], books: dict[str, Any]) -> Decimal:
         """Mark leftover dust at the current mid; forget it once it's gone (merged, redeemed)."""
@@ -516,6 +524,44 @@ class Bot:
         if not samples or len(samples) < min_samples:
             return 0.0
         return sum(paused for _, paused in samples) / len(samples)
+
+    def _alone_params(self, market: MarketInfo, book: Any, mid: Decimal, params: Any) -> Any:
+        """Quote at ``alone_band_fraction`` when nobody else scores in the band.
+
+        Our share then stays the same at any distance inside the band, so the far edge pays
+        about as much and keeps small moves from reaching us. "Alone" means the others'
+        score is under a tenth of ours at the far edge (we keep over 90% of the pool).
+        """
+        alone = self.s.quoting.alone_band_fraction
+        if alone is None:
+            return params
+        v = float(market.reward_max_spread)
+        size = float(max(market.reward_min_size * params.size_multiplier, market.min_order_size))
+        ours = order_score(v, v * alone, size)
+        q_one, q_two = competitor_scores(book, market, mid)
+        if (q_one + q_two) / 2 > 0.1 * ours:
+            return params
+        return dataclasses.replace(params, band_fraction=alone)
+
+    def _burn(self, cid: str, ts: float) -> None:
+        """After a fill, leave the market and its event for ``burn_after_fill_hours``.
+
+        In thin markets the takers who hit us were informed (runs M-Q: 5 of 5 fills lost
+        $0.60-4.60 within minutes); staying invites the next one.
+        """
+        hours = self.s.risk.burn_after_fill_hours
+        market = self.markets.get(cid)
+        if hours <= 0 or market is None:
+            return
+        until = ts + hours * 3600
+        self._stuck_until[cid] = until
+        self.journal.save_stuck("market", cid, until)
+        if market.event_id is not None:
+            self._stuck_events[market.event_id] = until
+            self.journal.save_stuck("event", market.event_id, until)
+        self.exiting[cid] = self.markets.pop(cid)
+        self.journal.event("burned", cid, f"filled: out for {hours:g} h")
+        log.warning("filled in %s: leaving it for %g h", market.question[:60], hours)
 
     def _params_for(self, market: MarketInfo) -> Any:
         """Per-market distance from the trade tape; less inventory in unmeasured new pools."""

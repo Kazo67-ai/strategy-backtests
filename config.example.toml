@@ -9,6 +9,7 @@ max_markets = 4             # four min-size quotes fit ~$88; rewards only need t
 max_total_inventory_usd = 60  # directional exposure across markets before new buys stop
 
 [quoting]
+# alone_band_fraction = 0.85     # alone in the reward band: quote near its edge (same share, fewer fills)
 band_fraction = 0.6         # 0 = at the mid (max reward, max fills), 1 = band edge (no reward); 0.6 from research/study.py
 min_ticks_from_mid = 1
 size_multiplier = 1.0       # order size = market's reward min size x this
@@ -44,6 +45,9 @@ paused_window_minutes = 30        # ...30 minutes (stuck in volatility pauses)
 stuck_exclude_minutes = 60        # keep a stuck market and its event's siblings out this long
 stuck_exclude_max_minutes = 720   # each repeat within a day doubles it, up to 12 h
 max_markets_per_event = 1         # one news item moves every market of an event (dates, parties)
+max_share = 1.0                   # liquid only: skip markets where we'd take more of the pool (e.g. 0.3)
+min_share = 0.0                   # thin only: skip markets where we'd take less (e.g. 0.3)
+min_volume_24h = 0                # USD traded in the last 24 h (e.g. 3000 for liquid markets)
 uncontested_quote_share = 0.4     # expected share of time quoting for uncontested markets without history
 smooth_scans = 3                  # rank on the median reward estimate of the last N scans
 switch_margin = 0.3               # a new market must beat a quoted one by 30% to replace it
@@ -69,6 +73,7 @@ cooldown_seconds = 600
 guard_move = 0.03           # websocket guard: jump that pulls quotes immediately...
 guard_fraction = 0.7        # ...or 70% of the way to our nearest order, whichever is smaller
 max_touch_spread = 0.2      # never quote when others' best bid and ask are further apart (no price)
+burn_after_fill_hours = 0   # after a fill, leave the market and its event this long (e.g. 24 in thin markets)
 stop_file = "STOP"          # create this file to stop the bot cleanly
 
 # Scheduled news you know about: debates, data releases, court dates, games.

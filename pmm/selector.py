@@ -238,6 +238,13 @@ def evaluate(market: MarketInfo, book: Book, settings: Settings, deployable: Dec
         candidate.reasons.append(
             f"needs ${candidate.capital:.0f} for {quote_size(market, params)}-share quotes"
         )
+    sel = settings.selection
+    if candidate.share > sel.max_share:
+        candidate.reasons.append(f"uncontested (our share {candidate.share:.0%})")
+    if candidate.share < sel.min_share:
+        candidate.reasons.append(f"contested (our share {candidate.share:.0%})")
+    if float(market.volume_24h) < sel.min_volume_24h:
+        candidate.reasons.append(f"thin trading (${float(market.volume_24h):,.0f} in 24 h)")
     if candidate.expected_daily < settings.selection.min_expected_daily_reward:
         candidate.reasons.append(
             f"~${candidate.expected_daily:.2f}/day < ${settings.selection.min_expected_daily_reward:.2f}"

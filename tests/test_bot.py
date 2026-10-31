@@ -582,3 +582,38 @@ def test_a_late_fill_after_leaving_a_market_is_valued_and_sold(tmp_path):
     cash, inventory = journal.rows("SELECT cash, inventory FROM equity ORDER BY ts DESC LIMIT 1")[0]
     assert inventory == pytest.approx(10.0)  # 20 YES at the 0.50 mid, not $0
     assert any(o.side == "SELL" for o in run(exchange.open_orders()))
+
+
+def test_alone_in_the_band_quotes_at_the_far_edge(setup):
+    bot, client, exchange, journal, clock = setup
+    bot.s.quoting.alone_band_fraction = 0.9
+    client.books[YES] = book(bids=(("0.40", 100),), asks=(("0.60", 100),))  # nobody in the band
+    run(bot.step())
+    prices = sorted((o.asset_id, o.price) for o in run(exchange.open_orders()))
+    assert prices == [(YES, D("0.46")), (NO, D("0.46"))]  # 0.9 x 4c from 0.50, not 2c
+
+
+def test_with_competition_the_normal_distance_stays(setup):
+    bot, client, exchange, journal, clock = setup
+    bot.s.quoting.alone_band_fraction = 0.9
+    run(bot.step())  # others at 0.49 / 0.51 with 100 shares each
+    prices = sorted((o.asset_id, o.price) for o in run(exchange.open_orders()))
+    assert prices == [(YES, D("0.48")), (NO, D("0.48"))]
+
+
+def test_a_fill_burns_the_market_when_configured(setup):
+    from dataclasses import replace
+
+    bot, client, exchange, journal, clock = setup
+    bot.s.risk.burn_after_fill_hours = 24
+    bot.set_markets([replace(market(), event_id="e1")])
+    run(bot.step())
+    client.books[YES] = book(bids=(("0.47", 100),), asks=(("0.48", 100),))  # sells through our 0.48 bid
+    clock.t += 10
+    run(bot.step())
+    assert journal.rows("SELECT side FROM fills") == [("BUY",)]
+    assert CID in bot.exiting and CID not in bot.markets
+    assert bot._stuck_until[CID] == pytest.approx(clock.t + 24 * 3600, abs=60)
+    assert "e1" in bot._stuck_events
+    orders = run(exchange.open_orders())
+    assert orders and all(o.side == "SELL" for o in orders)  # only unwinding

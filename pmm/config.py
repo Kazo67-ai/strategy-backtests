@@ -68,6 +68,9 @@ class QuotingSettings:
     # Distances tried per market on its real trade tape; the best net wins. Closer than
     # band_fraction is only allowed with enough history (selection.tight_band_min_*).
     band_choices: list[float] = field(default_factory=lambda: [0.4, 0.6])
+    # Alone in the band, our share is the same at any distance: quote this far out instead
+    # (fraction of the band), so small moves don't reach us. None keeps the normal distance.
+    alone_band_fraction: float | None = None
 
     def params(self) -> QuoteParams:
         return QuoteParams(
@@ -106,6 +109,11 @@ class SelectionSettings:
     stuck_exclude_minutes: float = 60  # keep a stuck market (and its event's siblings) out this long
     stuck_exclude_max_minutes: float = 720  # repeats double the exclusion, up to this
     max_markets_per_event: int = 1  # markets of one event move on the same news
+    # Market kind. Liquid: others quote too, our share is small and grows with our size.
+    # Thin: we are (nearly) alone and earn most of the pool, but every taker trades with us.
+    max_share: float = 1.0  # skip markets where we'd take more than this share (liquid only)
+    min_share: float = 0.0  # skip markets where we'd take less than this share (thin only)
+    min_volume_24h: float = 0.0  # USD traded in the last 24 h
     # Expected reward x the share of time a market actually quotes. Markets we have history for use
     # it; uncontested ones without history use this prior (run E: they were paused 63-78% of the
     # time, contested ones 0-2%).
@@ -141,6 +149,7 @@ class RiskSettings:
     guard_move: float = 0.03  # websocket guard pulls quotes when the mid moves this far...
     guard_fraction: float = 0.7  # ...or this fraction of the way to our nearest order, if less
     max_touch_spread: float = 0.2  # others' bid/ask further apart than this: no price to quote around
+    burn_after_fill_hours: float = 0.0  # after a fill, leave the market and its event this long (0 = off)
     stop_file: str = "STOP"
     blackouts: list[Blackout] = field(default_factory=list)
 
