@@ -1,4 +1,4 @@
-# HANDOFF: Polymarket market maker (~€100), state as of 2026-10-30 17:40 UTC
+# HANDOFF: Polymarket market maker (~€100), state as of 2026-10-31 15:35 UTC
 
 Read this first. It supersedes `research/BRIEFING.md` (written at 02:00 UTC the same day).
 Details live in the files linked below.
@@ -607,6 +607,40 @@ trading +$0.80 realized, est. total +$1.59, 2 fills.
     - a smaller daily loss limit per market.
 - **W2 A/B over the full 93 min:** Q skipped 2 flashes. That gave 9 vs 11 cooldowns, 295 vs 288 min quoting, 128 vs
   136 min paused and +$0.08 in rewards. A small gain, as expected.
+
+### Liquid vs thin markets (2026-10-31, user request)
+
+**Analysis of all of 2026-10-30's runs** (scratchpad `liquid_vs_thin.py`; a market is "liquid" when our median
+estimated share is under 20%):
+
+| Per market | Liquid (57 markets, share ~6%) | Thin (46 markets, share ~50%) |
+|---|---|---|
+| Est. rewards | $7.20/day | $41.70/day |
+| Fills | 13, 0.8/h | 5, 0.5/h |
+| Fill P&L 10 min later | −$0.91 in total (from −2.60 to +3.40) | −$13.90 (all 5 lost) |
+| Net | about +$5.80/day | about +$8.40/day, lumpy |
+
+- In liquid markets our share grows roughly linearly with size, so reinvested rewards compound. In thin markets we
+  already hold about 50% of the pool, so more size only adds risk.
+- **Every losing thin fill came with no warning:** the book was calm 50 s before, and the first print of the burst
+  hit our quote.
+  - We were often the best price (Bieber: our bid 0.28 vs others 0.25).
+  - 4 of the 5 biggest losses were announcement markets (token launches, a halftime appearance).
+  - So a faster guard can't help.
+
+**New options** (commit 73fdd57):
+- `selection.max_share` / `min_share` / `min_volume_24h`: pick the market kind.
+- `quoting.alone_band_fraction`: alone in the band, quote near its edge. Same share, so small moves don't reach us.
+- `risk.burn_after_fill_hours`: after a fill, leave the market and its event.
+
+**A/B from 15:30 UTC:**
+- Run R (liquid): `max_share = 0.3`, `min_volume_24h = 3000`.
+- Run S (thin + guard): `min_share = 0.3`, `alone_band_fraction = 0.85`, `burn_after_fill_hours = 24`, plus the
+  exclude keywords "launch a token", "appear at", "halftime" and "approval rating".
+- Both use all of yesterday's fixes and W2. Compare them with
+  `compare_ab.py data/r data/s 1 "A liquid" "B thin"`.
+- At the start, R quoted 3 markets (about $4.10/day estimated) and S only 1 (Trump–Musk, about $20/day). The thin
+  filters leave few candidates.
 
 ## 7. Next steps (in order)
 
