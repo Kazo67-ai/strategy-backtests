@@ -1,4 +1,4 @@
-# HANDOFF: Polymarket market maker (~€100), state as of 2026-10-31 16:40 UTC
+# HANDOFF: Polymarket market maker (~€100), state as of 2026-10-31 17:40 UTC
 
 Read this first. It supersedes `research/BRIEFING.md` (written at 02:00 UTC the same day).
 Details live in the files linked below.
@@ -678,6 +678,27 @@ on the same code:
     - All markets + guards (W) earned the most rewards. In the daytime it picks mostly contested markets anyway.
     - Thin + guards (S) earns a lot per quoting minute but rarely finds a market that passes.
   - One hour is a small sample. Only X and V's scaling are clear signals.
+- **Final (15:39–17:29 UTC, 110 min; each run then ended at its 2 h limit):**
+
+  | Run | Markets | Est. rewards | Trading | Total | Lowest equity |
+  |---|---|---|---|---|---|
+  | W (all markets + guards) | 21 | **$1.75** | −$0.38 | +$1.37 | $109.52 |
+  | T (liquid) | 14 | $0.76 | +$2.80 (lucky fills) | +$3.56 | $110.00 |
+  | U (closer quotes) | 16 | $0.90 | −$0.18 | +$0.72 | $109.32 |
+  | V (2× size, 2 markets) | 7 | $0.76 | $0 | +$0.76 | $109.80 |
+  | X (far quotes) | 8 | $0.10 | +$0.20 | +$0.30 | $109.70 |
+  | S (thin + guards) | 8 | $1.15 | −$1.10 | +$0.05 | $106.20 |
+
+  - **Run S's one fill:** Tate McRae "#1 US song", bought at 0.51 with the mid 0.55, then the mid went to 0.47.
+    - The burn worked: the bot left the market at once and only tried to sell.
+    - The $106.20 low was a momentary mid flash to 0.32, not a realized loss.
+    - S's thin markets kept turning contested (our share 17% → 6% → 3% → 1%), so thin pools don't stay thin in
+      the daytime.
+  - **Recommendation:**
+    - W as the base: all markets plus the guards (edge quoting when alone, burn after a fill, announcement keywords).
+    - Quotes at band 0.4 (U: +18% rewards over T).
+    - Size growing with equity (V: per-market rewards scale about 2×).
+    - Confirm it over a longer run that includes a night. Then go live small and compare with real payouts.
 
 ## 7. Next steps (in order)
 
