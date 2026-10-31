@@ -641,6 +641,24 @@ estimated share is under 20%):
   `compare_ab.py data/r data/s 1 "A liquid" "B thin"`.
 - At the start, R quoted 3 markets (about $4.10/day estimated) and S only 1 (Trump–Musk, about $20/day). The thin
   filters leave few candidates.
+- R was replaced by run T with `min_volume_24h = 100`; the $3,000 floor was arbitrary. T found 4 markets for about
+  $20.60/day estimated, against R's 3 for $4.10.
+
+**Six runs in parallel, compared over the same hour (15:39–16:39 UTC)** (user request). Each is a $110 paper account
+on the same code:
+
+| Run | Setting |
+|---|---|
+| T | Liquid: share ≤ 30%, ≥ $100 traded in 24 h, band 0.4/0.6 |
+| U | T with closer quotes: band 0.4 only |
+| V | T with double size on 2 markets (`size_multiplier = 2`, `max_markets = 2`): tests whether rewards scale with size ("grind it up") |
+| W | No market-kind filter, with S's guards |
+| X | T with far quotes: band 0.8 only |
+| S | Thin + guards, as above |
+
+- Share thresholds of 15% and 50% were tried first and dropped: at the time they picked exactly the same markets as
+  T, because the best-paying markets were all contested.
+- Compare the runs with scratchpad `compare_multi.py 15:39:10 60 t:... u:...`.
 
 ## 7. Next steps (in order)
 
