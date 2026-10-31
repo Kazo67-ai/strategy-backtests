@@ -1,4 +1,4 @@
-# HANDOFF: Polymarket market maker (~€100), state as of 2026-10-31 15:35 UTC
+# HANDOFF: Polymarket market maker (~€100), state as of 2026-10-31 16:40 UTC
 
 Read this first. It supersedes `research/BRIEFING.md` (written at 02:00 UTC the same day).
 Details live in the files linked below.
@@ -659,6 +659,25 @@ on the same code:
 - Share thresholds of 15% and 50% were tried first and dropped: at the time they picked exactly the same markets as
   T, because the best-paying markets were all contested.
 - Compare the runs with scratchpad `compare_multi.py 15:39:10 60 t:... u:...`.
+- **Hour result (15:39–16:39 UTC):**
+
+  | Run | Markets over the hour | Est. rewards | Trading | Fills (P&L 10 min later) | Lowest equity |
+  |---|---|---|---|---|---|
+  | T | 9 | $0.47 | +$2.10 (one lucky fill) | 1 (+0.70) | $110.00 |
+  | U | 9 | $0.53 | +$0.01 | 1 (+0.01) | $110.00 |
+  | V | 4 | $0.57 | $0 | 0 | $110.00 |
+  | X | 4 | $0.02 | $0 | 0 | $110.00 |
+  | W | 13 | $0.77 | +$0.01 | 1 (+0.01) | $110.00 |
+  | S | 2 | $0.45 | $0 | 0 | $110.00 |
+
+  - **Takeaways:**
+    - No news hit any run, so no losses that hour.
+    - Far quotes (X) kill the rewards. Drop band 0.8.
+    - Double size (V) earned more on 2 markets than T on 4, about 2.4× per market: the "grind" scaling holds.
+    - Closer quotes (U) gave about +13% over T with a flat fill.
+    - All markets + guards (W) earned the most rewards. In the daytime it picks mostly contested markets anyway.
+    - Thin + guards (S) earns a lot per quoting minute but rarely finds a market that passes.
+  - One hour is a small sample. Only X and V's scaling are clear signals.
 
 ## 7. Next steps (in order)
 
