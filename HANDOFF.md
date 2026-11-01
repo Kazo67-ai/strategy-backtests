@@ -1,4 +1,4 @@
-# HANDOFF: Polymarket market maker (~€100), state as of 2026-11-01 16:20 UTC
+# HANDOFF: Polymarket market maker (~€100), state as of 2026-11-01 20:05 UTC
 
 Read this first. It supersedes `research/BRIEFING.md` (written at 02:00 UTC the same day).
 Details live in the files linked below.
@@ -753,6 +753,31 @@ The same five configs as the night test, in `data/6h2/<name>/`, with the side sc
   - rec2x +$5.18;
   - liquid +$1.34.
   - With the band-edge fix, the guarded versions now beat plain.
+- **Final (11:02–20:00 UTC, 538 min, daytime, fixed code):**
+
+  | Run | Markets | Est. rewards | Trading | Total | Fills | Lowest equity |
+  |---|---|---|---|---|---|---|
+  | **guards** | 67 | $20.75 | −$0.26 | **+$20.49** | 5 | **$108.10** |
+  | plain | 61 | $21.21 | −$5.77 | +$15.44 | 12 | $101.95 |
+  | liquid | 49 | $7.80 | −$1.92 | +$5.88 | 9 | $106.19 |
+  | rec (band 0.4 only) | 40 | $15.85 | −$10.75 | +$5.10, **halted 16:56** | 15 | $99.25 |
+  | rec2x | 25 | $7.80 | −$12.31 | −$4.50, **halted 18:50** | 3 | $97.69 |
+
+  - **Closer quotes (rec) earn more until informed flow arrives.** Between 16:09 and 16:51 four fills
+    cost it −$14.16, and the daily loss limit halted it.
+    - Thriller chart −$3.60 (guards took this one too).
+    - Walmart comp sales −$4.00.
+    - Anthropic "best AI agent" −$3.96: bid 0.56, the price crashed to about 0.33.
+    - Chile central bank −$2.60.
+    - The guards run, on band 0.4/0.6 chosen per market by replay, took 5 fills in total and was never below $108.10.
+  - **Double size doubles single losses:** rec2x lost −$4.13 (Anthropic) and −$6.00 (Z.ai, 40 shares).
+  - **The announcement filter paid off:** plain lost −$5.70 on "TownSquare launch a token", which guards skips.
+  - **Recommendation now: guards as the default.** All markets; `alone_band_fraction = 0.85` (with the band-edge
+    fix); `burn_after_fill_hours = 24`; the announcement keywords; per-market band 0.4/0.6; size 1×.
+    - Next: a night run of guards vs plain on the fixed code (the first night test had the band-edge bug), then a
+      small live test to compare with real payouts.
+    - These are estimates: about $2.30/h for guards in the daytime, but pick-time estimates ran about 2× optimistic
+      in the scanner checks, and no real payout has been seen yet.
 
 ## 7. Next steps (in order)
 
