@@ -1,4 +1,4 @@
-# HANDOFF: Polymarket market maker (~€100), state as of 2026-10-31 17:40 UTC
+# HANDOFF: Polymarket market maker (~€100), state as of 2026-11-01 01:40 UTC
 
 Read this first. It supersedes `research/BRIEFING.md` (written at 02:00 UTC the same day).
 Details live in the files linked below.
@@ -699,6 +699,22 @@ on the same code:
     - Quotes at band 0.4 (U: +18% rewards over T).
     - Size growing with equity (V: per-market rewards scale about 2×).
     - Confirm it over a longer run that includes a night. Then go live small and compare with real payouts.
+
+### 6-hour test, 2026-11-01 01:37–07:37 UTC (night into morning; user request, no checks until it ends)
+
+Five detached paper runs (`setsid nohup timeout 21600`), each a $110 account in `data/6h/<name>/`, plus the side
+scanner on `rec`:
+
+| Run | Setting |
+|---|---|
+| rec | The recommendation: all markets + guards (`alone_band_fraction = 0.85`, `burn_after_fill_hours = 24`, announcement keywords) + band 0.4 only |
+| guards | All markets + guards, band 0.4/0.6 (yesterday's best run, W) |
+| rec2x | rec with `size_multiplier = 2` on 2 markets (the "grind" scaling over a long window) |
+| liquid | Share ≤ 30%, volume ≥ $100, no thin guards (run T) |
+| plain | No kind filter and no thin guards: the control |
+
+Compare them with
+`compare_multi.py 01:37:06 360 6h/rec:... 6h/guards:... 6h/rec2x:... 6h/liquid:... 6h/plain:...`.
 
 ## 7. Next steps (in order)
 
