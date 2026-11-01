@@ -1,4 +1,4 @@
-# HANDOFF: Polymarket market maker (~€100), state as of 2026-11-01 07:50 UTC
+# HANDOFF: Polymarket market maker (~€100), state as of 2026-11-01 11:05 UTC
 
 Read this first. It supersedes `research/BRIEFING.md` (written at 02:00 UTC the same day).
 Details live in the files linked below.
@@ -737,6 +737,11 @@ Compare them with
   - The liquid-only run was not safer that night: −$5.39 trading, lowest equity $103.49.
   - Double size (rec2x) took one −$4.40 fill: bigger size also means bigger single losses.
 - **Next step:** rerun rec and guards against plain on the fixed code before choosing a default.
+
+### Second 6-hour test, 2026-11-01 11:02–17:02 UTC (daytime; band-edge fix c9b8bda; no checks until it ends)
+
+The same five configs as the night test, in `data/6h2/<name>/`, with the side scanner on `rec`. Compare them with
+`compare_multi.py 11:02:13 360 6h2/rec:... 6h2/guards:... 6h2/rec2x:... 6h2/liquid:... 6h2/plain:...`.
 
 ## 7. Next steps (in order)
 
