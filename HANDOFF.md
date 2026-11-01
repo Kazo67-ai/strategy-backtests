@@ -1,4 +1,4 @@
-# HANDOFF: Polymarket market maker (~€100), state as of 2026-11-01 01:40 UTC
+# HANDOFF: Polymarket market maker (~€100), state as of 2026-11-01 07:50 UTC
 
 Read this first. It supersedes `research/BRIEFING.md` (written at 02:00 UTC the same day).
 Details live in the files linked below.
@@ -715,6 +715,28 @@ scanner on `rec`:
 
 Compare them with
 `compare_multi.py 01:37:06 360 6h/rec:... 6h/guards:... 6h/rec2x:... 6h/liquid:... 6h/plain:...`.
+
+**Result (01:37–07:37 UTC, 360 min):**
+
+| Run | Markets | Est. rewards | Trading | Total | Fills | Lowest equity |
+|---|---|---|---|---|---|---|
+| plain | 36 | **$16.30** | −$1.26 | **+$15.04** | 18 | $106.00 |
+| rec | 31 | $6.36 | −$1.16 | +$5.20 | 9 | $106.60 |
+| guards | 36 | $5.89 | −$2.51 | +$3.37 | 11 | $105.70 |
+| rec2x | 17 | $4.87 | −$4.18 (one −$4.40 fill) | +$0.69 | 3 | $105.52 |
+| liquid | 36 | $5.54 | −$5.39 | +$0.15 | 11 | $103.49 |
+
+- **Why plain won: a bug in the guarded runs, not the guards themselves** (fixed in the next commit).
+  - Edge quoting at 0.85 of the band was rounded away from the mid onto the band edge, where orders score nothing.
+  - Bank of England "increase": plain took a 50% share ($5.05); rec took 0% in 116 of its 238 passes ($0.86). The
+    same happened in Bank of Israel and China CPI.
+  - Even plain had a quote on the band edge in 18% of its passes (rec: 19%).
+  - Fix: bids stay at least a tick inside mid − band, asks inside mid + band.
+- **Other findings that hold:**
+  - At night, thin pools paid most and the fills cost little: plain made 18 fills for −$1.26.
+  - The liquid-only run was not safer that night: −$5.39 trading, lowest equity $103.49.
+  - Double size (rec2x) took one −$4.40 fill: bigger size also means bigger single losses.
+- **Next step:** rerun rec and guards against plain on the fixed code before choosing a default.
 
 ## 7. Next steps (in order)
 
