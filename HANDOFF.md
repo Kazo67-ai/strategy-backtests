@@ -1,4 +1,4 @@
-# HANDOFF: Polymarket market maker (~€100), state as of 2026-11-01 11:05 UTC
+# HANDOFF: Polymarket market maker (~€100), state as of 2026-11-01 16:20 UTC
 
 Read this first. It supersedes `research/BRIEFING.md` (written at 02:00 UTC the same day).
 Details live in the files linked below.
@@ -742,6 +742,17 @@ Compare them with
 
 The same five configs as the night test, in `data/6h2/<name>/`, with the side scanner on `rec`. Compare them with
 `compare_multi.py 11:02:13 360 6h2/rec:... 6h2/guards:... 6h2/rec2x:... 6h2/liquid:... 6h2/plain:...`.
+- **Extended to 20:00 UTC** at the user's request:
+  - the `timeout` wrappers were killed with SIGKILL, so the bots kept running with their paper accounts;
+  - a detached `sleep; kill -TERM` stops them at 20:00 (PIDs in `data/6h2/pids`);
+  - full window 11:02–20:00, 538 min.
+- **At 16:14 (312 min in):**
+  - guards +$12.72 total ($11.02 rewards, +$1.70 trading);
+  - rec +$12.18 ($13.90 rewards, −$1.72);
+  - plain +$9.79 ($11.13, −$1.34);
+  - rec2x +$5.18;
+  - liquid +$1.34.
+  - With the band-edge fix, the guarded versions now beat plain.
 
 ## 7. Next steps (in order)
 
