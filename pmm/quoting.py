@@ -58,6 +58,12 @@ def quote_prices(
 
     bid = floor_tick(center - distance, tick)
     ask = ceil_tick(center + distance, tick)
+    # Rounding away from the mid can land on the band edge, where an order scores nothing:
+    # at 0.85 of a 4.5c band, a 0.575 mid gave a 0.53 bid, 4.5c out (the 6 h test lost half
+    # its passes in the best markets that way). Keep both quotes strictly inside the band.
+    band = market.reward_max_spread
+    bid = max(bid, floor_tick(mid - band, tick) + tick)
+    ask = min(ask, ceil_tick(mid + band, tick) - tick)
     bid = min(bid, book.best_ask - tick)
     ask = max(ask, book.best_bid + tick)
     # The scoring mid skips thin levels, so it can sit far from the touch (0.76 against a

@@ -102,3 +102,16 @@ def test_quotes_never_cross_the_touch_mid_when_the_scoring_mid_is_far():
     assert bid == D("0.71") and ask >= D("0.79")  # was 0.73: above the touch mid
     plain = quote_prices(m, book(), Inventory(), QuoteParams(band_fraction=0.6))
     assert plain[1:] == (D("0.47"), D("0.53"))  # normal books: unchanged
+
+
+def test_rounding_never_pushes_a_quote_out_of_the_reward_band():
+    """6 h test: at 0.85 of a 4.5c band, a 0.575 mid rounded the bid to 0.53, 4.5c away:
+    on the band edge, scoring nothing, in half of the passes of the best market."""
+    from pmm.quoting import quote_prices
+
+    m = market(reward_max_spread=D("0.045"))
+    b = book(bids=(("0.40", 100),), asks=(("0.75", 100),))  # alone: adjusted mid 0.575
+    mid, bid, ask = quote_prices(m, b, Inventory(), QuoteParams(band_fraction=0.85))
+    assert mid == D("0.575")
+    assert mid - bid < m.reward_max_spread and ask - mid < m.reward_max_spread
+    assert (bid, ask) == (D("0.54"), D("0.61"))

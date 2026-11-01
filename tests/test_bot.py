@@ -590,7 +590,9 @@ def test_alone_in_the_band_quotes_at_the_far_edge(setup):
     client.books[YES] = book(bids=(("0.40", 100),), asks=(("0.60", 100),))  # nobody in the band
     run(bot.step())
     prices = sorted((o.asset_id, o.price) for o in run(exchange.open_orders()))
-    assert prices == [(YES, D("0.46")), (NO, D("0.46"))]  # 0.9 x 4c from 0.50, not 2c
+    # 0.9 x 4c from 0.50 rounds to 0.46: on the band edge, scoring nothing; 0.47 is the
+    # farthest price that still scores (the normal distance would be 0.48)
+    assert prices == [(YES, D("0.47")), (NO, D("0.47"))]
 
 
 def test_with_competition_the_normal_distance_stays(setup):
