@@ -24,6 +24,10 @@ class Clock:
 def setup(tmp_path):
     settings = Settings()
     settings.quoting.band_fraction = 0.5  # the price arithmetic below assumes 0.5
+    # These tests check other mechanics; edge quoting and leaving after a fill (on by
+    # default) are switched on explicitly where they are tested.
+    settings.quoting.alone_band_fraction = None
+    settings.risk.burn_after_fill_hours = 0
     settings.risk.stop_file = str(tmp_path / "STOP")
     client = FakeClient({YES: book()})
     exchange = PaperExchange(client, D(110))

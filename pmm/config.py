@@ -45,6 +45,13 @@ DEFAULT_EXCLUDES = [
     " singles ",
     " doubles ",
     "win the match",
+    # Announcement markets: one announcement settles the price, and the takers who know
+    # first trade against us (2026-10-30/11-01: token launches, halftime appearances and
+    # approval ratings were 4 of the 5 worst fills; "launch a token" cost the plain run -$5.70).
+    "launch a token",
+    "appear at",
+    "halftime",
+    "approval rating",
 ]
 
 
@@ -70,7 +77,7 @@ class QuotingSettings:
     band_choices: list[float] = field(default_factory=lambda: [0.4, 0.6])
     # Alone in the band, our share is the same at any distance: quote this far out instead
     # (fraction of the band), so small moves don't reach us. None keeps the normal distance.
-    alone_band_fraction: float | None = None
+    alone_band_fraction: float | None = 0.85
 
     def params(self) -> QuoteParams:
         return QuoteParams(
@@ -149,7 +156,7 @@ class RiskSettings:
     guard_move: float = 0.03  # websocket guard pulls quotes when the mid moves this far...
     guard_fraction: float = 0.7  # ...or this fraction of the way to our nearest order, if less
     max_touch_spread: float = 0.2  # others' bid/ask further apart than this: no price to quote around
-    burn_after_fill_hours: float = 0.0  # after a fill, leave the market and its event this long (0 = off)
+    burn_after_fill_hours: float = 24.0  # after a fill, leave the market and its event this long (0 = off)
     stop_file: str = "STOP"
     blackouts: list[Blackout] = field(default_factory=list)
 
