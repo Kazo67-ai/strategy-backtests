@@ -1,4 +1,4 @@
-# HANDOFF: Polymarket market maker (~€100), state as of 2026-11-01 20:05 UTC
+# HANDOFF: Polymarket market maker (~€100), state as of 2026-11-02 19:20 UTC
 
 Read this first. It supersedes `research/BRIEFING.md` (written at 02:00 UTC the same day).
 Details live in the files linked below.
@@ -778,6 +778,19 @@ The same five configs as the night test, in `data/6h2/<name>/`, with the side sc
       small live test to compare with real payouts.
     - These are estimates: about $2.30/h for guards in the daytime, but pick-time estimates ran about 2× optimistic
       in the scanner checks, and no real payout has been seen yet.
+
+### Guards is now the default; 10-hour test 2026-11-02 19:16 → 2026-11-03 05:16 UTC (evening + night)
+
+- Commits 22630ae and b8ddd10 make the guarded settings the code and example defaults:
+  - `alone_band_fraction = 0.85` (0 = off);
+  - `burn_after_fill_hours = 24`;
+  - announcement keywords in `DEFAULT_EXCLUDES`.
+- The bot tests' shared setup switches the first two off. Tests of those features switch them on explicitly.
+- The runs: `data/10h/guards` (the defaults) against `data/10h/plain` (`alone_band_fraction = 0`,
+  `burn_after_fill_hours = 0`, no announcement keywords), plus the side scanner on guards.
+  - The user asked for a status at 5 h (about 00:17 UTC) and a final report at 10 h.
+  - Compare them with `compare_multi.py 19:16:38 <minutes> 10h/guards:... 10h/plain:...` (the script assumes
+    today's date, so pass the window carefully after midnight).
 
 ## 7. Next steps (in order)
 
