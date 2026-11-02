@@ -533,7 +533,7 @@ class Bot:
         score is under a tenth of ours at the far edge (we keep over 90% of the pool).
         """
         alone = self.s.quoting.alone_band_fraction
-        if alone is None:
+        if not alone:  # None or 0: off
             return params
         v = float(market.reward_max_spread)
         size = float(max(market.reward_min_size * params.size_multiplier, market.min_order_size))

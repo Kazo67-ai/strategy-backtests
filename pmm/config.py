@@ -76,7 +76,7 @@ class QuotingSettings:
     # band_fraction is only allowed with enough history (selection.tight_band_min_*).
     band_choices: list[float] = field(default_factory=lambda: [0.4, 0.6])
     # Alone in the band, our share is the same at any distance: quote this far out instead
-    # (fraction of the band), so small moves don't reach us. None keeps the normal distance.
+    # (fraction of the band), so small moves don't reach us. 0 (or None) keeps the normal distance.
     alone_band_fraction: float | None = 0.85
 
     def params(self) -> QuoteParams:
