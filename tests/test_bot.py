@@ -122,6 +122,7 @@ def test_fetch_books_batches_and_skips_unknown_ids():
 def test_daily_loss_limit_halts_and_cancels(setup):
     bot, client, exchange, journal, clock = setup
     bot.s.risk.max_daily_loss_usd = D(5)
+    bot.s.risk.loss_check_passes = 1  # every reading counts (smoothing has its own test)
     run(bot.step())
     exchange._cash -= D(10)  # simulate a loss
     clock.t += 10

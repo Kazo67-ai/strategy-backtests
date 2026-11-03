@@ -149,6 +149,7 @@ class Blackout:
 @dataclass
 class RiskSettings:
     max_daily_loss_usd: Decimal = Decimal(10)
+    loss_check_passes: int = 6  # the loss limit looks at the median of this many readings (~1 min)
     vol_window_seconds: float = 120
     vol_move_limit: float = 0.03
     vol_confirm: bool = True  # a move must still be there on the next pass to start a cooldown
@@ -156,7 +157,10 @@ class RiskSettings:
     guard_move: float = 0.03  # websocket guard pulls quotes when the mid moves this far...
     guard_fraction: float = 0.7  # ...or this fraction of the way to our nearest order, if less
     max_touch_spread: float = 0.2  # others' bid/ask further apart than this: no price to quote around
-    burn_after_fill_hours: float = 24.0  # after a fill, leave the market and its event this long (0 = off)
+    # After a fill, leave the market and its event this long (0 = off). Off by default: in the
+    # runs that stayed, the market was worth staying in at every window measured (+$5.77 over
+    # 15 min, +$15.36 over 6 h after 38-58 first fills), the rewards beating the later fills.
+    burn_after_fill_hours: float = 0.0
     stop_file: str = "STOP"
     blackouts: list[Blackout] = field(default_factory=list)
 

@@ -13,7 +13,7 @@ def manager(**risk) -> RiskManager:
 
 
 def test_daily_loss_limit_halts_and_resets_next_utc_day():
-    r = manager(max_daily_loss_usd=D(10))
+    r = manager(max_daily_loss_usd=D(10), loss_check_passes=1)  # every reading counts
     assert not r.update_equity(D(100), T0)
     assert not r.update_equity(D(91), T0 + timedelta(hours=1))
     assert r.update_equity(D(90), T0 + timedelta(hours=2))
@@ -84,3 +84,16 @@ def test_blackouts():
         r.blackout(market(end_date=T0 + timedelta(hours=5)), T0 + timedelta(hours=2))
         == "close to its end date"
     )
+
+
+def test_one_flickering_low_reading_does_not_halt():
+    """2026-11-02 23:02: thin-book mids swung equity ~$2 per pass; one low reading ($99.37
+    after $101.17) halted the run."""
+    r = manager(max_daily_loss_usd=D(10))
+    assert not r.update_equity(D(110), T0)
+    for eq in ("101.2", "101.6", "101.2", "101.6", "101.2"):
+        assert not r.update_equity(D(eq), T0 + timedelta(minutes=1))
+    assert not r.update_equity(D("99.37"), T0 + timedelta(minutes=2))  # one flicker
+    for _ in range(3):
+        r.update_equity(D("99.0"), T0 + timedelta(minutes=3))
+    assert r.update_equity(D("99.0"), T0 + timedelta(minutes=3))  # a loss that holds still halts

@@ -66,6 +66,7 @@ unmeasured_cost_per_day = 0.25    # charged when a market has no trade history
 
 [risk]
 max_daily_loss_usd = 10     # mark-to-mid loss per UTC day that stops the bot
+loss_check_passes = 6       # ...judged on the median of this many passes (~1 min): thin-book mids flicker
 vol_window_seconds = 120
 vol_move_limit = 0.03       # mid range within the window that triggers a cooldown
 vol_confirm = true          # ...only if the move is still there on the next pass (flashes don't count)
@@ -73,7 +74,7 @@ cooldown_seconds = 600
 guard_move = 0.03           # websocket guard: jump that pulls quotes immediately...
 guard_fraction = 0.7        # ...or 70% of the way to our nearest order, whichever is smaller
 max_touch_spread = 0.2      # never quote when others' best bid and ask are further apart (no price)
-burn_after_fill_hours = 24  # after a fill, leave the market and its event this long (0 = off)
+burn_after_fill_hours = 0   # after a fill, leave the market and its event this long (0 = off; staying paid in tests)
 stop_file = "STOP"          # create this file to stop the bot cleanly
 
 # Scheduled news you know about: debates, data releases, court dates, games.

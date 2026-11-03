@@ -21,12 +21,22 @@ class RiskManager:
         self._jumped_at: dict[str, float] = {}  # a move waiting to be confirmed by the next pass
         self._day: str | None = None
         self.day_start_equity: Decimal | None = None
+        self._equity: deque[Decimal] = deque()  # the last few readings, for a steady loss check
         self.halted_reason: str | None = None
 
     # --- account level -------------------------------------------------------------
 
     def update_equity(self, equity: Decimal, now: datetime) -> bool:
-        """Track the UTC day's starting equity. Returns True once the daily loss limit is hit."""
+        """Track the UTC day's starting equity. Returns True once the daily loss limit is hit.
+
+        The check uses the median of the last ``loss_check_passes`` readings: positions in
+        thin books are marked at mids that flicker, which swung equity about $2 between
+        passes and halted a run on one low reading (2026-11-02 23:02, $99.37 after $101.17).
+        """
+        self._equity.append(equity)
+        while len(self._equity) > max(1, self.risk.loss_check_passes):
+            self._equity.popleft()
+        equity = sorted(self._equity)[len(self._equity) // 2]
         day = now.astimezone(UTC).date().isoformat()
         if day != self._day:
             self._day = day
