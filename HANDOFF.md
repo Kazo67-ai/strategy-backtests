@@ -1,4 +1,4 @@
-# HANDOFF: Polymarket market maker (~€100), state as of 2026-11-03 05:20 UTC
+# HANDOFF: Polymarket market maker (~€100), state as of 2026-11-03 16:10 UTC
 
 Read this first. It supersedes `research/BRIEFING.md` (written at 02:00 UTC the same day).
 Details live in the files linked below.
@@ -837,6 +837,29 @@ The same five configs as the night test, in `data/6h2/<name>/`, with the side sc
       - a per-position stop (time or loss) that exits at the market;
       - a daily-loss check on a smoothed valuation, since thin-book mids swing equity about ±$2.
     - Then a small live test against real payouts.
+
+### 2026-11-03: fixes from the data, then a 6-run comparison to 00:00 UTC
+
+**Fixes, each checked on the past runs first:**
+- No per-position stop. `research/stop_study.py`: selling at the others' best price after a $1.50–3 loss would
+  have cost $29–81 more than holding, over 88 fills.
+- `burn_after_fill_hours` now defaults to 0. `research/burn_study.py`: staying after a fill was worth
+  +$5.77 to +$15.36.
+- The daily loss limit judges the median of the last 6 readings (`loss_check_passes`).
+- New default exclusions:
+  - charts (#1/#2, song, Steam, box office, …);
+  - AI/company rankings;
+  - war news (ceasefire, Houthi, Putin, Israel x Iran, Ben Gurion).
+
+  `research/category_study.py` and `research/keyword_whatif.py`: excluding them would have saved about $20 over
+  the past runs, and they are 4% of the current pools.
+- `risk.quiet_hours_utc` (default off). `research/hour_study.py`: fills cost −$0.43 per market-hour from 15–18
+  UTC, against $0.48 of rewards.
+
+**Runs, all ending 00:00 UTC on 2026-11-04** (`data/2h/<name>`; 15-min checks with scratchpad `interval.py`):
+- From 15:18: v3 (the new defaults minus the new keyword list, since run configs carry an explicit keyword list),
+  guards (burn 24 h) and plain.
+- From 16:07: v3q, guardsq and plainq, each identical to its partner except `quiet_hours_utc = [[15, 18]]`.
 
 ## 7. Next steps (in order)
 
