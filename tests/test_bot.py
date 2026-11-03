@@ -624,3 +624,23 @@ def test_a_fill_burns_the_market_when_configured(setup):
     assert "e1" in bot._stuck_events
     orders = run(exchange.open_orders())
     assert orders and all(o.side == "SELL" for o in orders)  # only unwinding
+
+
+def test_quiet_hours_pull_quotes_without_counting_as_stuck(setup, tmp_path):
+    from datetime import UTC, datetime
+
+    bot, client, exchange, journal, clock = setup
+    bot.s.risk.quiet_hours_utc = [[15, 18]]
+    bot.now = lambda: datetime(2026, 11, 3, 14, 59, tzinfo=UTC)
+    run(bot.step())
+    assert len(run(exchange.open_orders())) == 2
+    bot.now = lambda: datetime(2026, 11, 3, 15, 0, tzinfo=UTC)
+    for _ in range(200):  # over half an hour of quiet passes
+        clock.t += 10
+        run(bot.step())
+    assert run(exchange.open_orders()) == []
+    assert bot.paused_seconds(CID) == 0  # the stuck rule doesn't see it
+    bot.now = lambda: datetime(2026, 11, 3, 18, 0, tzinfo=UTC)
+    clock.t += 10
+    run(bot.step())
+    assert len(run(exchange.open_orders())) == 2

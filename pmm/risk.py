@@ -95,6 +95,19 @@ class RiskManager:
     def cooling_down(self, condition_id: str, ts: float) -> bool:
         return ts < self._cooldown_until.get(condition_id, 0.0)
 
+    def quiet(self, now: datetime) -> str | None:
+        """Why nothing is quoted at this hour (``quiet_hours_utc``), or None.
+
+        Fills cost the most from 15 to 18 UTC (US morning news): -$0.43 per market-hour against
+        $0.48 of rewards, over 113 market-hours of paper runs (research/hour_study.py).
+        """
+        hour = now.astimezone(UTC).hour
+        for start, end in self.risk.quiet_hours_utc:
+            inside = start <= hour < end if start <= end else (hour >= start or hour < end)
+            if inside:
+                return f"quiet hours ({start:02d}-{end:02d} UTC)"
+        return None
+
     def blackout(self, market: MarketInfo, now: datetime) -> str | None:
         """Why we must not quote this market right now, or None."""
         if market.end_date is not None:

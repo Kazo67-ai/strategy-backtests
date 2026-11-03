@@ -178,6 +178,7 @@ class Blackout:
 class RiskSettings:
     max_daily_loss_usd: Decimal = Decimal(10)
     loss_check_passes: int = 6  # the loss limit looks at the median of this many readings (~1 min)
+    quiet_hours_utc: list[list[int]] = field(default_factory=list)  # e.g. [[15, 18]]: quote nothing then
     vol_window_seconds: float = 120
     vol_move_limit: float = 0.03
     vol_confirm: bool = True  # a move must still be there on the next pass to start a cooldown

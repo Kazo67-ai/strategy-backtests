@@ -284,7 +284,10 @@ class Bot:
             mine = [o for o in open_orders if o.asset_id in (market.yes_asset, market.no_asset)]
             mid = mids.get(cid)
             reason = None
-            if book is None or mid is None:
+            quiet = self.risk.quiet(now)
+            if quiet is not None:
+                reason = quiet
+            elif book is None or mid is None:
                 reason = "no usable order book"
             elif self._no_price(book):
                 # Run M: an empty new market (0.01 / 0.99) gave a "mid" of 0.50; we bid 0.47
@@ -298,7 +301,10 @@ class Bot:
                     reason = "price jumped, checking it holds"
                 else:
                     reason = self.risk.blackout(market, now)
-            self._note_pause(cid, ts, reason, market)
+            if (
+                quiet is None
+            ):  # a planned quiet spell says nothing about the market: keep it out of the stuck rule
+                self._note_pause(cid, ts, reason, market)
             if reason is not None:
                 if mine:
                     await self.ex.cancel_market(market)

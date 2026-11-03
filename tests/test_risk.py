@@ -97,3 +97,12 @@ def test_one_flickering_low_reading_does_not_halt():
     for _ in range(3):
         r.update_equity(D("99.0"), T0 + timedelta(minutes=3))
     assert r.update_equity(D("99.0"), T0 + timedelta(minutes=3))  # a loss that holds still halts
+
+
+def test_quiet_hours():
+    r = manager(quiet_hours_utc=[[15, 18], [23, 1]])
+    assert r.quiet(datetime(2026, 11, 3, 15, 0, tzinfo=UTC)) == "quiet hours (15-18 UTC)"
+    assert r.quiet(datetime(2026, 11, 3, 17, 59, tzinfo=UTC))
+    assert r.quiet(datetime(2026, 11, 3, 18, 0, tzinfo=UTC)) is None
+    assert r.quiet(datetime(2026, 11, 3, 0, 30, tzinfo=UTC))  # wraps past midnight
+    assert manager().quiet(datetime(2026, 11, 3, 16, tzinfo=UTC)) is None

@@ -67,6 +67,7 @@ unmeasured_cost_per_day = 0.25    # charged when a market has no trade history
 [risk]
 max_daily_loss_usd = 10     # mark-to-mid loss per UTC day that stops the bot
 loss_check_passes = 6       # ...judged on the median of this many passes (~1 min): thin-book mids flicker
+quiet_hours_utc = []        # e.g. [[15, 18]]: pull all quotes in these UTC hours (US morning news)
 vol_window_seconds = 120
 vol_move_limit = 0.03       # mid range within the window that triggers a cooldown
 vol_confirm = true          # ...only if the move is still there on the next pass (flashes don't count)
