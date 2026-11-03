@@ -1,4 +1,4 @@
-# HANDOFF: Polymarket market maker (~€100), state as of 2026-11-03 01:10 UTC
+# HANDOFF: Polymarket market maker (~€100), state as of 2026-11-03 05:20 UTC
 
 Read this first. It supersedes `research/BRIEFING.md` (written at 02:00 UTC the same day).
 Details live in the files linked below.
@@ -814,6 +814,29 @@ The same five configs as the night test, in `data/6h2/<name>/`, with the side sc
   - `scratchpad/relaunch_10h.sh <n>` starts segment n after another restart.
   - Lesson: unattended multi-hour runs in this cloud session are fragile. Paper state lives in memory, so a restart
     loses it. Long tests belong on the user's machine or a VPS.
+- **Final (19:16 → 05:16 UTC, stitched from four segments; scratchpad `final_10h.py`):**
+
+  | Segment | guards | plain |
+  |---|---|---|
+  | 1 (19:16–00:17) | −$2.86 (halted 23:02) | +$3.56 |
+  | 2 (00:17–00:47) | +$1.77 | +$5.38 |
+  | 3 (00:47–01:08) | +$0.90 | +$1.09 |
+  | 4 (01:09–05:16, night) | **+$15.91** ($14.70 rewards, 5 fills, lowest $109.50) | **+$15.69** ($14.79 rewards, 3 fills, lowest $110.00) |
+  | **Total** | **+$15.73** ($25.15 rewards, −$9.42 trading, 17 fills) | **+$25.73** ($28.46 rewards, −$2.73 trading, 18 fills) |
+
+  - **Takeaways:**
+    - Late night is the best time: about $3.80/h each in segment 4, with almost no fill losses.
+    - At night guards ≈ plain. The 10 h gap comes from the evening: guards' halt after the NVIDIA position and other
+      fills, then 75 min sitting out.
+    - Across both fair long tests (9 h daytime and 10 h evening/night): guards +$36.22, plain +$41.17. No clear
+      winner, within the noise of a few fills.
+  - **Conclusions:**
+    - Keep the announcement filter: it avoided a −$5.70 fill. Keep edge quoting: no harm seen.
+    - Reconsider the 24 h burn: shorter, or thin-only.
+    - The real risk is holding a position while the market runs away (NVIDIA −$5.70 in both runs). Next ideas:
+      - a per-position stop (time or loss) that exits at the market;
+      - a daily-loss check on a smoothed valuation, since thin-book mids swing equity about ±$2.
+    - Then a small live test against real payouts.
 
 ## 7. Next steps (in order)
 
