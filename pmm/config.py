@@ -52,6 +52,34 @@ DEFAULT_EXCLUDES = [
     "appear at",
     "halftime",
     "approval rating",
+    # Charts, AI/company rankings and war news: insiders and news traders hit us there. Over all
+    # paper runs to 2026-11-03 (research/keyword_whatif.py) excluding them would have saved
+    # +$4.57, +$4.47 and +$10.73: fills lost $14.54 / $16.27 / $16.00 against $10 / $12 / $5 of rewards.
+    "#1 ",
+    "#2 ",
+    " song",
+    "billboard",
+    "spotify",
+    "steam ",
+    "app store",
+    "netflix",
+    "top seller",
+    "box office",
+    "monthly listeners",
+    "ai lab",
+    "best ai",
+    "ai model",
+    "largest company",
+    "chinese ai",
+    "-to-video",
+    "-to-image",
+    "text-to-",
+    "ceasefire",
+    "houthi",
+    "putin",
+    "israel x iran",
+    "ben gurion",
+    "airlines suspend",
 ]
 
 

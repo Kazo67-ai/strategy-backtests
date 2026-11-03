@@ -379,3 +379,21 @@ def test_liquid_and_thin_market_filters():
     assert not any("contested" in r for r in evaluate(m, empty, thin, D(110)).reasons)
     liquid.selection.min_volume_24h = 10000
     assert any("thin trading" in r for r in evaluate(m, crowded, liquid, D(110)).reasons)
+
+
+def test_news_and_insider_categories_are_excluded_by_default():
+    s = Settings()
+    now = NOW
+    for q in (
+        'Will "Housewife - Tate McRae" be the #1 US song this week?',
+        "Will Meta be the third-best AI lab at the end of November 2026?",
+        "Will NVIDIA be the largest company in the world by market cap on November 30?",
+        "Israel x Iran ceasefire continues through November 7?",
+        "Will Rockstar's game be the Steam #1 top seller?",
+    ):
+        m = market_from_reward(reward_market(question=q), now)
+        assert any("excluded keyword" in r for r in prefilter(m, D("0.5"), s, now)), q
+    m = market_from_reward(
+        reward_market(question="Will the median home value in Chicago be above $350,000?"), now
+    )
+    assert not any("excluded keyword" in r for r in prefilter(m, D("0.5"), s, now))
