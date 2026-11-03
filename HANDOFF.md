@@ -1,4 +1,4 @@
-# HANDOFF: Polymarket market maker (~€100), state as of 2026-11-02 19:20 UTC
+# HANDOFF: Polymarket market maker (~€100), state as of 2026-11-03 00:20 UTC
 
 Read this first. It supersedes `research/BRIEFING.md` (written at 02:00 UTC the same day).
 Details live in the files linked below.
@@ -791,6 +791,16 @@ The same five configs as the night test, in `data/6h2/<name>/`, with the side sc
   - The user asked for a status at 5 h (about 00:17 UTC) and a final report at 10 h.
   - Compare them with `compare_multi.py 19:16:38 <minutes> 10h/guards:... 10h/plain:...` (the script assumes
     today's date, so pass the window carefully after midnight).
+- **Status at 5 h (19:16–00:17 UTC):**
+  - guards: $7.77 rewards, −$10.63 trading, −$2.86 total, 12 fills, 9 markets burned. **Halted at 23:02** on the
+    daily loss limit (equity $99.37).
+  - plain: $10.81 rewards, −$7.25 trading, +$3.56 total, 13 fills, lowest equity $101.64.
+  - **No valuation bug:** equity matches the positions.
+  - The largest loss, in both runs: NVIDIA "largest company", NO bought at 0.49 (+$0.90 after 10 min). YES then went
+    to 0.795, −$5.70, while the exit-only sell never filled.
+  - Thin-book mids swing equity by about ±$2 between passes, so the halt fired on a dip.
+- **guards2:** a fresh $110 run of the defaults, from 00:17 to 05:16 UTC, for the second half next to plain
+  (`data/10h/guards2`).
 
 ## 7. Next steps (in order)
 
