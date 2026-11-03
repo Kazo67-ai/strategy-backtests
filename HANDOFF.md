@@ -1,4 +1,4 @@
-# HANDOFF: Polymarket market maker (~€100), state as of 2026-11-03 00:20 UTC
+# HANDOFF: Polymarket market maker (~€100), state as of 2026-11-03 00:50 UTC
 
 Read this first. It supersedes `research/BRIEFING.md` (written at 02:00 UTC the same day).
 Details live in the files linked below.
@@ -801,6 +801,11 @@ The same five configs as the night test, in `data/6h2/<name>/`, with the side sc
   - Thin-book mids swing equity by about ±$2 between passes, so the halt fired on a dip.
 - **guards2:** a fresh $110 run of the defaults, from 00:17 to 05:16 UTC, for the second half next to plain
   (`data/10h/guards2`).
+- **The container restarted at 00:46:53.** It killed guards2 and plain (paper state lives in memory, so plain's open
+  positions were lost).
+  - From 00:17 to 00:47: guards2 $1.77 rewards, no fills; plain $1.76 rewards, +$3.62 trading.
+  - Restarted fresh as `data/10h/guards3` and `data/10h/plain3`, 00:47 → 05:16 UTC. That window is the clean
+    second-half comparison.
 
 ## 7. Next steps (in order)
 
