@@ -390,6 +390,8 @@ def test_news_and_insider_categories_are_excluded_by_default():
         "Will NVIDIA be the largest company in the world by market cap on November 30?",
         "Israel x Iran ceasefire continues through November 7?",
         "Will Rockstar's game be the Steam #1 top seller?",
+        "Will Williams-Sonoma (WSM) beat quarterly earnings?",
+        "Walmart (WMT) Q3 US comp sales (ex-fuel) growth 1% to 2%?",
     ):
         m = market_from_reward(reward_market(question=q), now)
         assert any("excluded keyword" in r for r in prefilter(m, D("0.5"), s, now)), q

@@ -80,6 +80,12 @@ DEFAULT_EXCLUDES = [
     "israel x iran",
     "ben gurion",
     "airlines suspend",
+    # Company results jump when they are released, around the US open (2026-11-03: La-Z-Boy
+    # 0.50 -> 0.365, Williams-Sonoma 0.535 -> 0.68, Tyson 0.535 -> 0.775; three runs held the
+    # wrong side and one hit the daily loss limit). Walmart comp sales cost -$4.00 on 2026-11-01.
+    "quarterly earnings",
+    "comp sales",
+    "comparable sales",
 ]
 
 
