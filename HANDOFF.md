@@ -1,4 +1,4 @@
-# HANDOFF: Polymarket market maker (~€100), state as of 2026-11-03 00:50 UTC
+# HANDOFF: Polymarket market maker (~€100), state as of 2026-11-03 01:10 UTC
 
 Read this first. It supersedes `research/BRIEFING.md` (written at 02:00 UTC the same day).
 Details live in the files linked below.
@@ -806,6 +806,14 @@ The same five configs as the night test, in `data/6h2/<name>/`, with the side sc
   - From 00:17 to 00:47: guards2 $1.77 rewards, no fills; plain $1.76 rewards, +$3.62 trading.
   - Restarted fresh as `data/10h/guards3` and `data/10h/plain3`, 00:47 → 05:16 UTC. That window is the clean
     second-half comparison.
+- **A second container restart came at 01:08:23.** Disk (30 GB free) and memory (15 GB free) were fine, so the
+  restarts come from the host, not from the runs.
+  - The night is now split into segments, each a fresh guards/plain pair started together:
+    - 3: 00:47–01:08;
+    - 4: from 01:09.
+  - `scratchpad/relaunch_10h.sh <n>` starts segment n after another restart.
+  - Lesson: unattended multi-hour runs in this cloud session are fragile. Paper state lives in memory, so a restart
+    loses it. Long tests belong on the user's machine or a VPS.
 
 ## 7. Next steps (in order)
 
