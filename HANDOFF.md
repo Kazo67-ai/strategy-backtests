@@ -1,4 +1,4 @@
-# HANDOFF: Polymarket market maker (~€100), state as of 2026-11-03 16:10 UTC
+# HANDOFF: Polymarket market maker (~€100), state as of 2026-11-04 00:10 UTC
 
 Read this first. It supersedes `research/BRIEFING.md` (written at 02:00 UTC the same day).
 Details live in the files linked below.
@@ -860,6 +860,32 @@ The same five configs as the night test, in `data/6h2/<name>/`, with the side sc
 - From 15:18: v3 (the new defaults minus the new keyword list, since run configs carry an explicit keyword list),
   guards (burn 24 h) and plain.
 - From 16:07: v3q, guardsq and plainq, each identical to its partner except `quiet_hours_utc = [[15, 18]]`.
+
+**Result (15:18 → 00:00 UTC): all six runs hit the $10 daily loss limit on trading.** Totals include estimated rewards.
+
+| Run | Est. rewards | Trading | Total | Halted at |
+|---|---|---|---|---|
+| plain | $24.91 | −$10.71 | **+$14.19** | 23:25 |
+| guards | $14.75 | −$10.60 | +$4.15 | 20:20 |
+| v3q | $13.44 | −$12.20 | +$1.24 | 22:23 |
+| guardsq | $13.29 | −$12.20 | +$1.09 | 22:23 |
+| plainq | $11.33 | −$12.50 | −$1.17 | 22:23 |
+| v3 | $8.80 | −$11.38 | −$2.58 | 18:21 |
+
+- **Quiet hours did not help that evening.** The quiet runs lost about $12 after 18:00, with the same positions in
+  all three, so they halted together at 22:23.
+- **The 15–18 window was net positive** for the quoting runs: +$1.1 to +$3.9 against the quiet runs' +$0.26.
+- **Losses by kind:**
+  - Earnings markets: Sonos −$4.80, Williams-Sonoma, La-Z-Boy. Now excluded (commit 523ad0c).
+  - Meta "AI lab": now excluded.
+  - Company valuations: Epic Games −$4.00, Anthropic $1.275T −$2.90/−$3.20, Glean, Canva −$3.00.
+    `valuation_whatif` keeps them: rewards $25.51 against −$16.34 of 10-min fill P&L over all runs. The damage
+    came from holding positions that kept drifting.
+- **Lessons:**
+  1. The daily loss limit counts trading only: today's rewards are paid at midnight UTC, so they aren't in equity.
+     Every run stopped earning once trading reached −$10, though the rewards estimate was higher.
+  2. All decisions now hinge on the rewards estimate, which has never been checked against a real payout. A small
+     live test is the most valuable next step.
 
 ## 7. Next steps (in order)
 
