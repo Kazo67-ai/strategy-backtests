@@ -1,4 +1,4 @@
-# HANDOFF: Polymarket market maker (~€100), state as of 2026-11-04 00:10 UTC
+# HANDOFF: Polymarket market maker (~€100), state as of 2026-11-05 15:00 UTC
 
 Read this first. It supersedes `research/BRIEFING.md` (written at 02:00 UTC the same day).
 Details live in the files linked below.
@@ -886,6 +886,25 @@ The same five configs as the night test, in `data/6h2/<name>/`, with the side sc
      Every run stopped earning once trading reached −$10, though the rewards estimate was higher.
   2. All decisions now hinge on the rewards estimate, which has never been checked against a real payout. A small
      live test is the most valuable next step.
+
+### Small-account paper tests (2026-11-05, user request)
+
+- `config.small.toml`: the guarded defaults scaled to about €25 ($27).
+  - 15% reserve, 1 market, $10 per-market and $15 total inventory caps, $4 daily loss limit.
+  - No reward market takes fewer than 20 shares (1805 of the top 3000 need 20, the rest 40–1000). A two-sided
+    20-share quote locks about $19.20 at any price, so €25–30 fits exactly one market.
+- **Live trading can't run from this cloud session:** US geoblock, and no keys here. The live test happens on the
+  user's machine with `config.small.toml`.
+- **Four paper runs from 14:55 UTC** (12 h limit, user updates every 30 min with scratchpad `small_multi.py`):
+
+  | Run | Cash | Setting |
+  |---|---|---|
+  | small25 | $27 | guarded |
+  | small30 | $32 | guarded |
+  | small30plain | $32 | plain: no edge quoting, old keyword list |
+  | small30mid | $32 | guarded, mid 0.20–0.40 only (the user's "30¢") |
+
+  - The first €25 run (`data/small`) was killed by a worker restart at about 14:5x.
 
 ## 7. Next steps (in order)
 
