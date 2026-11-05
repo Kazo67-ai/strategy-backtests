@@ -144,6 +144,9 @@ def test_choose_reserves_a_capped_number_of_snipe_slots():
 
     picked = choose([cand("a", 3.0), cand("n1", 0.5, True), cand("n2", 0.4, True), cand("b", 2.0)], s, D(88))
     assert [c.market.condition_id for c in picked] == ["n1", "a", "b"]
+    s.capital.max_markets = 1  # no slot to spare: the new pool competes on return like the rest
+    picked = choose([cand("a", 3.0), cand("n1", 0.5, True), cand("b", 2.0)], s, D(88))
+    assert [c.market.condition_id for c in picked] == ["a"]
 
 
 def test_scan_also_looks_at_the_newest_pools():

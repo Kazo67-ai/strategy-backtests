@@ -276,9 +276,13 @@ def choose(
         held = c.market.condition_id in incumbents and c.daily_return > 0
         return c.daily_return * (bonus if held else 1)
 
+    # New pools get a reserved slot only when there are slots to spare: with one market (the
+    # 40 EUR config) the reserve took the only slot for a $0.33/day pool, the set fell below
+    # the $1 payout minimum and nothing was quoted, while a $23.60/day market passed (2026-11-05).
+    reserve = settings.capital.max_markets > settings.selection.snipe_max_markets
     ranked = sorted(
         (c for c in candidates if c.eligible or c.market.condition_id in pinned),
-        key=lambda c: (c.market.condition_id not in pinned, not c.market.snipe, -score(c)),
+        key=lambda c: (c.market.condition_id not in pinned, not (reserve and c.market.snipe), -score(c)),
     )
     chosen: list[Candidate] = []
     remaining = deployable
