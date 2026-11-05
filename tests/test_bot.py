@@ -644,3 +644,23 @@ def test_quiet_hours_pull_quotes_without_counting_as_stuck(setup, tmp_path):
     clock.t += 10
     run(bot.step())
     assert len(run(exchange.open_orders())) == 2
+
+
+def test_a_paused_market_keeps_selling_held_shares_at_the_cheapest_other_price(setup):
+    bot, client, exchange, journal, clock = setup
+    run(bot.step())
+    exchange._tokens = {NO: D(20)}  # holding 20 NO, as run small30mid did
+    bot.risk.start_cooldown(CID, clock.t)
+    clock.t += 10
+    run(bot.step())
+    orders = [(o.asset_id, o.side, o.price, o.size) for o in run(exchange.open_orders())]
+    assert orders == [(NO, "SELL", D("0.51"), D(20))]  # others bid YES 0.49 -> NO offered at 0.51
+    assert journal.rows("SELECT COUNT(*) FROM events WHERE kind = 'pull'")[0][0] == 1
+    clock.t += 10
+    run(bot.step())  # still paused: the same sell stays, no new pull
+    assert [(o.side, o.price) for o in run(exchange.open_orders())] == [("SELL", D("0.51"))]
+    assert journal.rows("SELECT COUNT(*) FROM events WHERE kind = 'pull'")[0][0] == 1
+    bot.s.risk.exit_during_pause = False
+    clock.t += 10
+    run(bot.step())
+    assert run(exchange.open_orders()) == []  # the old behaviour: everything pulled

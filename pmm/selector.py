@@ -232,6 +232,11 @@ def evaluate(market: MarketInfo, book: Book, settings: Settings, deployable: Dec
         candidate.reasons.append(f"book {width:.1f}x wider than the reward band")
     # ...but a market with no price at all (never traded, book at 0.01 / 0.99) is a guess, not
     # an opportunity: run M bid 0.47 there and was filled when traders arrived at 0.21 / 0.27.
+    wide = settings.selection.max_others_spread
+    if wide > 0 and (
+        book.best_bid is None or book.best_ask is None or book.best_ask - book.best_bid > Decimal(str(wide))
+    ):
+        candidate.reasons.append(f"others' book too wide to price ({book.best_bid} / {book.best_ask})")
     if no_price(book, settings.risk.max_touch_spread):
         candidate.reasons.append(f"no price to quote around ({book.best_bid} / {book.best_ask})")
     if candidate.capital > deployable:

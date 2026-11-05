@@ -399,3 +399,16 @@ def test_news_and_insider_categories_are_excluded_by_default():
         reward_market(question="Will the median home value in Chicago be above $350,000?"), now
     )
     assert not any("excluded keyword" in r for r in prefilter(m, D("0.5"), s, now))
+
+
+def test_max_others_spread_skips_books_too_wide_to_price():
+    wide = book(bids=(("0.08", 30),), asks=(("0.41", 30),))  # run small30mid's Elon tweet book
+    s = Settings()
+    s.selection.max_book_width = 100  # isolate the new rule
+    assert not any(
+        "too wide to price" in r for r in evaluate(market(), wide, s, D(100)).reasons
+    )  # off by default
+    s.selection.max_others_spread = 0.30
+    assert any("too wide to price" in r for r in evaluate(market(), wide, s, D(100)).reasons)
+    narrow = book(bids=(("0.38", 30),), asks=(("0.41", 30),))
+    assert not any("too wide to price" in r for r in evaluate(market(), narrow, s, D(100)).reasons)

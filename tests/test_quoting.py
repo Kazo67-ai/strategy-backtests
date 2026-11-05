@@ -115,3 +115,15 @@ def test_rounding_never_pushes_a_quote_out_of_the_reward_band():
     assert mid == D("0.575")
     assert mid - bid < m.reward_max_spread and ask - mid < m.reward_max_spread
     assert (bid, ask) == (D("0.54"), D("0.61"))
+
+
+def test_pause_exits_join_the_cheapest_other_seller():
+    from pmm.quoting import pause_exits
+
+    b = book(bids=(("0.38", 50),), asks=(("0.41", 50),))
+    held_no = pause_exits(market(), b, Inventory(no=D(20)))
+    assert [(o.asset_id, o.side, o.price, o.size) for o in held_no] == [(NO, "SELL", D("0.62"), D(20))]
+    held_yes = pause_exits(market(), b, Inventory(yes=D("7.5")))
+    assert [(o.asset_id, o.side, o.price, o.size) for o in held_yes] == [(YES, "SELL", D("0.41"), D("7.5"))]
+    assert pause_exits(market(), b, Inventory(yes=D(3))) == []  # below the exchange minimum
+    assert pause_exits(market(), book(bids=(), asks=(("0.41", 50),)), Inventory(no=D(20))) == []

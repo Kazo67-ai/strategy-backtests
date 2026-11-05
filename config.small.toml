@@ -1,4 +1,7 @@
-# Settings for a small first account (~25 EUR / $27): the guarded defaults, scaled down.
+# Settings for a small first account (~40 EUR / $43): the guarded defaults, scaled down.
+# Why 40 and not 25-30: every reward market needs 20-share quotes (~$19 locked). After one
+# fill the shares wait to be sold; 25-30 EUR then had too little cash left to quote anything
+# (paper 2026-11-05: idle for 2 h), 40 EUR keeps quoting another market meanwhile.
 # Paper by default. For real money on your own computer: put your keys in .env (never share them),
 # run `pmm check` and `pmm setup-approvals`, set live = true below AND start with `run --live`.
 #
@@ -7,10 +10,11 @@
 # from your own journal (`python -m pmm report`).
 
 [capital]
-paper_cash = 27             # USD the paper account starts with (~25 EUR)
+paper_cash = 43             # USD the paper account starts with (~40 EUR)
 reserve_fraction = 0.15     # share of cash never locked in orders
-max_markets = 1             # no reward market takes fewer than 20 shares: a two-sided quote locks ~$19, so one fits
-max_total_inventory_usd = 15  # directional exposure across markets before new buys stop
+max_markets = 1             # no reward market takes fewer than 20 shares: a two-sided quote locks ~$19 (one fits,
+                            # plus selling a filled position from the last one)
+max_total_inventory_usd = 20  # directional exposure across markets before new buys stop
 
 [quoting]
 alone_band_fraction = 0.85       # alone in the reward band: quote near its edge (same share, fewer fills; 0 = off)
@@ -43,6 +47,7 @@ include_keywords = []
 pinned_condition_ids = []
 reselect_minutes = 60
 max_book_width = 3.0              # skip books whose spread exceeds this many reward bands
+max_others_spread = 0             # skip books whose others' spread exceeds this price (e.g. 0.30; 0 = off: wide books paid)
 skip_dates_within_hours = 72      # skip questions about a date that is past or this close (0 = off)
 max_paused_fraction = 0.5         # swap out a market paused more than half of the last...
 paused_window_minutes = 30        # ...30 minutes (stuck in volatility pauses)
@@ -69,12 +74,13 @@ measure_limit = 10                # replay 7 days of real trades for the best ca
 unmeasured_cost_per_day = 0.25    # charged when a market has no trade history
 
 [risk]
-max_daily_loss_usd = 4      # mark-to-mid loss per UTC day that stops the bot (~15% of the account)
+max_daily_loss_usd = 5      # mark-to-mid loss per UTC day that stops the bot (~12% of the account)
 loss_check_passes = 6       # ...judged on the median of this many passes (~1 min): thin-book mids flicker
 quiet_hours_utc = []        # e.g. [[15, 18]]: pull all quotes in these UTC hours (US morning news)
 vol_window_seconds = 120
 vol_move_limit = 0.03       # mid range within the window that triggers a cooldown
 vol_confirm = true          # ...only if the move is still there on the next pass (flashes don't count)
+exit_during_pause = true    # paused markets keep offering held shares at the cheapest other seller's price
 cooldown_seconds = 600
 guard_move = 0.03           # websocket guard: jump that pulls quotes immediately...
 guard_fraction = 0.7        # ...or 70% of the way to our nearest order, whichever is smaller

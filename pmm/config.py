@@ -141,6 +141,9 @@ class SelectionSettings:
     pinned_condition_ids: list[str] = field(default_factory=list)  # always trade these
     reselect_minutes: float = 60
     max_book_width: float = 3.0  # skip books whose spread exceeds this many reward bands
+    # Skip books whose others' spread is wider than this, in price (0 = off). Off by default:
+    # wide books netted +$0.51-1.43/market-hour over all paper runs to 2026-11-05.
+    max_others_spread: float = 0.0
     # New-pool sniping: a pool's first hours are the least contested (71% of pools under
     # 6 h old offered a >= 30% share vs 11% at 6-24 h), but nobody has measured their
     # trading losses yet, so these slots are small and capped.
@@ -188,6 +191,8 @@ class RiskSettings:
     vol_window_seconds: float = 120
     vol_move_limit: float = 0.03
     vol_confirm: bool = True  # a move must still be there on the next pass to start a cooldown
+    # Paused markets keep a sell up for shares we hold, at the cheapest other seller's price
+    exit_during_pause: bool = True
     cooldown_seconds: float = 600
     guard_move: float = 0.03  # websocket guard pulls quotes when the mid moves this far...
     guard_fraction: float = 0.7  # ...or this fraction of the way to our nearest order, if less

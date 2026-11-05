@@ -39,6 +39,7 @@ include_keywords = []
 pinned_condition_ids = []
 reselect_minutes = 60
 max_book_width = 3.0              # skip books whose spread exceeds this many reward bands
+max_others_spread = 0             # skip books whose others' spread exceeds this price (e.g. 0.30; 0 = off: wide books paid)
 skip_dates_within_hours = 72      # skip questions about a date that is past or this close (0 = off)
 max_paused_fraction = 0.5         # swap out a market paused more than half of the last...
 paused_window_minutes = 30        # ...30 minutes (stuck in volatility pauses)
@@ -71,6 +72,7 @@ quiet_hours_utc = []        # e.g. [[15, 18]]: pull all quotes in these UTC hour
 vol_window_seconds = 120
 vol_move_limit = 0.03       # mid range within the window that triggers a cooldown
 vol_confirm = true          # ...only if the move is still there on the next pass (flashes don't count)
+exit_during_pause = true    # paused markets keep offering held shares at the cheapest other seller's price
 cooldown_seconds = 600
 guard_move = 0.03           # websocket guard: jump that pulls quotes immediately...
 guard_fraction = 0.7        # ...or 70% of the way to our nearest order, whichever is smaller

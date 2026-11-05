@@ -124,6 +124,25 @@ def build_quotes(
     return orders
 
 
+def pause_exits(market: MarketInfo, book: Book, inventory: Inventory) -> list[DesiredOrder]:
+    """Sells that keep working held shares while quoting is paused.
+
+    Each joins the cheapest other seller of that token, never below it, so a price jump
+    can't make us sell cheaper than the market already offers. Without these, run
+    small30mid (2026-11-05) held 20 NO for 40+ minutes with no order up: a flickering book
+    kept it paused, and the shares it could not sell left no cash for another market.
+    """
+    orders: list[DesiredOrder] = []
+    if inventory.yes >= market.min_order_size and book.best_ask is not None and book.best_ask < ONE:
+        orders.append(DesiredOrder(market.yes_asset, "SELL", book.best_ask, _shares(inventory.yes), "exit"))
+    # The cheapest NO seller mirrors the best YES buyer: selling NO at p == buying YES at 1 - p.
+    if inventory.no >= market.min_order_size and book.best_bid is not None and book.best_bid > 0:
+        orders.append(
+            DesiredOrder(market.no_asset, "SELL", ONE - book.best_bid, _shares(inventory.no), "exit")
+        )
+    return orders
+
+
 def _fit_budget(
     buys: list[DesiredOrder], budget: Decimal, net: Decimal, market: MarketInfo
 ) -> list[DesiredOrder]:

@@ -31,7 +31,7 @@ from pmm.config import Settings
 from pmm.exchange import Exchange
 from pmm.journal import Journal
 from pmm.models import ONE, ZERO, Fill, Inventory, MarketInfo, Order
-from pmm.quoting import build_quotes, reconcile
+from pmm.quoting import build_quotes, pause_exits, reconcile
 from pmm.rewards import (
     adjusted_mid,
     competitor_scores,
@@ -306,11 +306,31 @@ class Bot:
             ):  # a planned quiet spell says nothing about the market: keep it out of the stuck rule
                 self._note_pause(cid, ts, reason, market)
             if reason is not None:
-                if mine:
-                    await self.ex.cancel_market(market)
+                exits = []
+                if self.s.risk.exit_during_pause and book is not None:
+                    exits = pause_exits(_with_book(market, book), book, inventories[cid])
+                if any(o.side == "BUY" for o in mine) or (mine and not exits):
                     self.journal.event("pull", cid, reason)
                     log.info("pulled quotes on %s: %s", market.question[:60], reason)
-                self.resting[cid] = []
+                if not exits:
+                    if mine:
+                        await self.ex.cancel_market(market)
+                    self.resting[cid] = []
+                else:  # held shares keep a sell up, priced so a jump can't make it cheap
+                    cancel_ids, to_place = reconcile(exits, mine, book.tick, self.s.quoting.requote_ticks)
+                    await self.ex.cancel(cancel_ids)
+                    kept = [o for o in mine if o.id not in cancel_ids]
+                    for want in to_place:
+                        order_id = await self.ex.place(want)
+                        if order_id is not None:
+                            kept.append(Order(order_id, want.asset_id, want.side, want.price, want.size))
+                            log.info(
+                                "paused %s, still offering %s held shares at %s",
+                                market.question[:50],
+                                want.size,
+                                want.price,
+                            )
+                    self.resting[cid] = kept
                 self.quoted_mid.pop(market.yes_asset, None)
                 await self._finish_exit_if_flat(cid, market, inventories[cid])
                 if book is not None and mid is not None:  # keep paused markets visible
