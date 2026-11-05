@@ -9,7 +9,7 @@
 [capital]
 paper_cash = 27             # USD the paper account starts with (~25 EUR)
 reserve_fraction = 0.15     # share of cash never locked in orders
-max_markets = 2             # a 20-share two-sided quote locks ~$19: one market usually, two if their min size is small
+max_markets = 1             # no reward market takes fewer than 20 shares: a two-sided quote locks ~$19, so one fits
 max_total_inventory_usd = 15  # directional exposure across markets before new buys stop
 
 [quoting]
