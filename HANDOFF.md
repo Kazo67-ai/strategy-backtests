@@ -930,6 +930,25 @@ The same five configs as the night test, in `data/6h2/<name>/`, with the side sc
   - fix40 was filled in the same Lebanon jump (20 NO at 0.54) and kept offering them at 0.39–0.41 (and 0.91–0.92
     when the 0.6 bid flickered away). Its "+$1.40 trading" at 19:21 is a flicker mark (mid 0.39); the real value
     is about −$3.80. fix40wide never quoted that book (0.62 wide).
+- 19:23: the all-fixes copy (`data/fix40v2`, code with the war keywords) quoted nothing: the reserved new-pool slot
+  took the only slot (max_markets = 1) for a $0.33/day Elon pool and the set fell below the $1 payout minimum,
+  while RBNZ ($23.60/day) passed. Fixed in b024def (a new pool reserves a slot only when there are slots to
+  spare); the copy restarted at 19:28 and the scan picked RBNZ.
+- **20:08 container restart** killed every run. fix40, fix40wide and fix40v2 continued as `data/<run>-b`
+  (code b024def, their own configs) to 21:23; the older small runs were not restarted (three had halted).
+  Positions held at the restart are counted at their mark then. Scratchpad `fix_final.py` stitches the halves.
+- **Results to 21:23 UTC** (€40 paper accounts, estimated rewards + mark-to-mid trading):
+
+  | Run | Ran | Rewards | Trading | Total |
+  |---|---|---|---|---|
+  | fix40v2: all fixes incl. war block | 113 min | $2.08 | +$0.50 | **+$2.58** |
+  | fix40: no war block | 177 min | $3.44 | −$2.50 | **+$0.94** (Lebanon fill −$3.60) |
+  | fix40wide: + max_others_spread 0.30 | 177 min | $1.63 | −$2.25 | **−$0.62** |
+
+  - Pause exits work: fix40wide sold 20 NO of a JGB-yield market (bought 0.649) at 0.65 and 0.637 while paused.
+  - The wide-book skip was the worst of the three, as the history said: keep it off.
+  - "Kai Cenat finish his GTA marathon" ($500/day pool, live stream) drew all three at 20:09: fills NO 0.35 →
+    sold 0.24 (−$2.20) and NO 0.31 (open, +$1.10 at the end). Too little data to exclude live-stream markets yet.
 
 ## 7. Next steps (in order)
 
