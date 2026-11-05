@@ -80,6 +80,18 @@ DEFAULT_EXCLUDES = [
     "israel x iran",
     "ben gurion",
     "airlines suspend",
+    # Israel-Lebanon/Hezbollah dates (2026-11-05): alone in 0.09 / 0.71 books, one buyer at 19:13
+    # moved "military action against Lebanon on November 24" 0.40 -> 0.65 and filled the three
+    # older small runs at once, each hitting its daily loss limit. Over all paper runs these
+    # markets earned $10.41 of rewards and lost $10.12 on fills: no edge, all of the variance.
+    "hezbollah",
+    "military action",
+    "lebanon",
+    "target israel",
+    "hamas",
+    "airstrike",
+    "invade",
+    "invasion",
     # Company results jump when they are released, around the US open (2026-11-03: La-Z-Boy
     # 0.50 -> 0.365, Williams-Sonoma 0.535 -> 0.68, Tyson 0.535 -> 0.775; three runs held the
     # wrong side and one hit the daily loss limit). Walmart comp sales cost -$4.00 on 2026-11-01.

@@ -906,6 +906,31 @@ The same five configs as the night test, in `data/6h2/<name>/`, with the side sc
 
   - The first €25 run (`data/small`) was killed by a worker restart at about 14:5x.
 
+- **What happened (14:55–19:21 UTC):**
+  - 15:27: one buyer moved US median home value $403–407k from 0.435 to 0.60 and filled small25/30/30plain
+    (20 NO at 0.54). Sold at 17:27 at 0.46: −$1.60 each.
+  - **€25 is too small.** After that fill it had $16.20 cash and a new market needs ~$19, so it sat idle for 2 h.
+    The same happened to small30mid after an expensive-side fill (20 NO at 0.72, Elon tweets). **€40 is the
+    practical minimum**; `config.small.toml` is now €40 ($43), $20 total inventory, $5 daily loss limit.
+  - small30mid held those 20 NO for 40+ min with **no sell order**: the Elon book flickered (a 0.36–0.38 bid
+    came and went, mid 0.24 ↔ 0.39), every flicker re-paused the market, and a pause pulled every order.
+  - 19:13: **"Israel military action against Lebanon on November 24"**, others' book 0.09 / 0.71, we were alone
+    at 0.35 / 0.46. One buyer moved it 0.40 → 0.65 and filled small25, small30 and small30plain at once (NO at 0.54);
+    all three hit the daily loss limit and halted.
+- **Fixes (d8b5e7b and the next commit):**
+  - `risk.exit_during_pause` (default on): a paused market keeps a sell up for held shares at the cheapest other
+    seller's price (`quoting.pause_exits`), never below it.
+  - `selection.max_others_spread` (default 0 = off): skip books whose others' spread is wider than a price.
+    Off because over all paper runs wide books still netted +$0.41/market-hour above 0.30 and +$0.83–1.42 at
+    0.10–0.30; tight books under 5¢ were the losers (−$52 over 269 market-hours). Scratchpad `wide_study.py`.
+  - War-news keywords added to the defaults (hezbollah, military action, lebanon, target israel, hamas,
+    airstrike, invade, invasion): $10.41 of rewards against −$10.12 of fills over all runs, and all three halts.
+- **Two fixed runs from 18:23 UTC, 3 h** (`data/fix40`, `data/fix40wide`, €40, code d8b5e7b, so *without* the
+  new war keywords): fix40 = fixes on; fix40wide = also `max_others_spread = 0.30`.
+  - fix40 was filled in the same Lebanon jump (20 NO at 0.54) and kept offering them at 0.39–0.41 (and 0.91–0.92
+    when the 0.6 bid flickered away). Its "+$1.40 trading" at 19:21 is a flicker mark (mid 0.39); the real value
+    is about −$3.80. fix40wide never quoted that book (0.62 wide).
+
 ## 7. Next steps (in order)
 
 1. **Runs I–L (§6):** S1 and the other fixes are implemented, plus the side scanner.
