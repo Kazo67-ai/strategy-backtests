@@ -950,6 +950,26 @@ The same five configs as the night test, in `data/6h2/<name>/`, with the side sc
   - "Kai Cenat finish his GTA marathon" ($500/day pool, live stream) drew all three at 20:09: fills NO 0.35 →
     sold 0.24 (−$2.20) and NO 0.31 (open, +$1.10 at the end). Too little data to exclude live-stream markets yet.
 
+### 5-hour comparison, 2026-11-06 13:41–18:41 UTC (all fixes, code 5fd8019; user request)
+
+- Four paper runs, `data/r5/<run>-1`, configs `data/r5/<run>.toml` (each one change from `config.small.toml`).
+  Scratchpad `r5_launch.sh` relaunches dead runs as new segments, `r5_status.py` adds segments up. No restarts.
+
+  | Run | Rewards | Trading | Total | Worst dip | Fills |
+  |---|---|---|---|---|---|
+  | all40: `config.small.toml` (€40) | $4.75 | +$1.09 | **+$5.84** | −$0.37 | 6 |
+  | all30: same at €30 | $4.08 | +$1.46 | **+$5.53** | −$0.10 | 5 |
+  | nostream40: + "marathon", "kai cenat", "livestream", "subathon" | $3.32 | +$1.09 | **+$4.41** | −$0.10 | 6 |
+  | noedge40: `alone_band_fraction = 0` | $5.46 | −$1.17 | **+$4.29** | −$1.17 | 6 |
+
+  - No halts, no bugs; the late-fill revive unwound a Paraguay fill printed after the bot left that market.
+  - Edge quoting: no-edge earned $0.71 more rewards but $2.26 less on trades (same fills, worse prices). Keep 0.85.
+  - Live-stream markets: +$1.43 of rewards for one −$0.50 fill (Kai Cenat Nov 16, NO 0.14 → 0.115). Not blocked.
+  - €30 still went idle after a 0.70 fill ("no market passes" in its last hour) and earned $0.67 less in rewards;
+    its better trading is one fill it could not afford. €40 stays the recommendation.
+  - Trading includes open positions at mid: all40 ended holding $21 of shares (15 YES Jynxzi 0.70 → 0.655,
+    20 NO Kai Cenat 0.14 → 0.115, 12.2 NO Treasury 5.06% 0.70 → 0.73) next to $23 cash.
+
 ## 7. Next steps (in order)
 
 1. **Runs I–L (§6):** S1 and the other fixes are implemented, plus the side scanner.
