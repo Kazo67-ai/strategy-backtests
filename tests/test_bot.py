@@ -699,8 +699,13 @@ def test_a_thin_book_flicker_does_not_mark_held_shares_down(setup):
     # the 0.51 ask leaves; the next seller is at 0.93 (the size-adjusted mid reads 0.71)
     from dataclasses import replace
 
-    client.books[YES] = replace(book(bids=(("0.49", 100),), asks=(("0.93", 100),)), last_trade=D("0.50"))
+    # and the book's market-wide last trade is a NO print (2026-11-08 22:21): ignore it
+    client.books[YES] = replace(book(bids=(("0.49", 100),), asks=(("0.93", 100),)), last_trade=D("0.76"))
     clock.t += 10
     run(bot.step())
     held = journal.rows("SELECT inventory FROM equity ORDER BY ts DESC LIMIT 1")[0][0]
-    assert held == pytest.approx(10.0)  # still marked at the last trade, 0.50
+    assert held == pytest.approx(10.0)  # still the last tight-book price, 0.50
+    clock.t += 1801  # wide for over half an hour: back to the size-adjusted mid
+    run(bot.step())
+    held = journal.rows("SELECT inventory FROM equity ORDER BY ts DESC LIMIT 1")[0][0]
+    assert held == pytest.approx(20 * (1 - 0.71), abs=0.01)

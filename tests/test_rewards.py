@@ -100,11 +100,11 @@ def test_band_edges_follow_the_docs():
     assert q_min(9, 0, 0.9001) == 0
 
 
-def test_mark_price_follows_polymarkets_displayed_price():
+def test_touch_mid_is_polymarkets_displayed_price_only_while_tight():
     from decimal import Decimal as D
 
     from pmm.models import Book, Level
-    from pmm.rewards import mark_price
+    from pmm.rewards import touch_mid
 
     def b(bid, ask, last=None):
         return Book(
@@ -115,8 +115,7 @@ def test_mark_price_follows_polymarkets_displayed_price():
             last_trade=last,
         )
 
-    assert mark_price(b("0.17", "0.22"), D("0.5")) == D("0.195")  # tight: the touch midpoint
-    # 2026-11-08 18:21: the 0.22 ask left and the next was 0.93 -> keep the last trade, not 0.55
-    assert mark_price(b("0.17", "0.93", last=D("0.19")), D("0.58")) == D("0.19")
-    assert mark_price(b("0.17", "0.93"), D("0.58")) == D("0.58")  # never traded: the fallback
-    assert mark_price(None, D("0.3")) == D("0.3")
+    assert touch_mid(b("0.17", "0.22")) == D("0.195")
+    # wide, and the book's last trade (0.76) may be the other token's: no price from this book
+    assert touch_mid(b("0.055", "0.242", last=D("0.76"))) is None
+    assert touch_mid(None) is None

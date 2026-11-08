@@ -36,10 +36,10 @@ from pmm.rewards import (
     adjusted_mid,
     competitor_scores,
     estimated_share,
-    mark_price,
     order_score,
     side_scores,
     strip_orders,
+    touch_mid,
 )
 from pmm.risk import RiskManager
 from pmm.selector import RewardSmoother, no_price, scan, tagged_condition_ids
@@ -100,6 +100,7 @@ class Bot:
         self.last_inventory: dict[str, Inventory] = {}
         self.last_mid: dict[str, Decimal] = {}  # mid of the previous pass, to price fill edge
         self.last_mark: dict[str, Decimal] = {}  # last value of held shares, for passes without a book
+        self._tight: dict[str, tuple[float, Decimal]] = {}  # last tight-book (<= 10c) midpoint per market
         self.resting: dict[str, list[Order]] = {}
         # last price we quoted per (asset, side): prices fills that settle after the
         # order already left the book
@@ -269,7 +270,7 @@ class Bot:
         for cid, market in markets.items():
             book = books.get(market.yes_asset)
             mid = adjusted_mid(book, market.reward_min_size) if book else None
-            mark = mark_price(book, mid if mid is not None else self.last_mark.get(cid))
+            mark = self._mark(cid, book, mid if mid is not None else self.last_mark.get(cid), ts)
             if mark is not None:
                 marks[cid] = mark
                 self.last_mark[cid] = mark
@@ -497,6 +498,22 @@ class Bot:
             log.info("fill: %s %s %s @ %s (mid %s)", side, size, outcome, price, mid)
             self._burn(cid, self.clock())
 
+    def _mark(self, cid: str, book: Any, fallback: Decimal | None, ts: float) -> Decimal | None:
+        """What held YES shares are worth: the touch midpoint while the book is tight.
+
+        Once the spread passes 10c, keep the last tight midpoint for a while (one order
+        leaving a thin book is not a price move: 2026-11-08 18:21 read 20 NO bought at
+        0.81 as -$7.80 through the size-adjusted mid), then fall back to that mid.
+        """
+        tight = touch_mid(book)
+        if tight is not None:
+            self._tight[cid] = (ts, tight)
+            return tight
+        seen = self._tight.get(cid)
+        if seen is not None and ts - seen[0] <= TIGHT_MARK_SECONDS:
+            return seen[1]
+        return fallback
+
     async def _dust_value(self, dust: dict[str, MarketInfo], books: dict[str, Any]) -> Decimal:
         """Mark leftover dust at the current mid; forget it once it's gone (merged, redeemed)."""
         total = ZERO
@@ -511,7 +528,7 @@ class Bot:
                 continue
             book = books.get(market.yes_asset)
             mid = adjusted_mid(book, market.reward_min_size) if book else None
-            mark = mark_price(book, mid if mid is not None else self.last_mid.get(cid))
+            mark = self._mark(cid, book, mid if mid is not None else self.last_mid.get(cid), self.clock())
             if mark is not None:
                 total += inv.value(mark)
         return total
@@ -909,6 +926,7 @@ class Bot:
 
 
 LIVE_EST_SAMPLES = 2000  # ~5.5 h of 10 s passes
+TIGHT_MARK_SECONDS = 1800  # how long a wide book keeps the last tight-book price
 
 
 def _with_book(market: MarketInfo, book: Any) -> MarketInfo:
