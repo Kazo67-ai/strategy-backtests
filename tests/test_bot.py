@@ -705,7 +705,13 @@ def test_a_thin_book_flicker_does_not_mark_held_shares_down(setup):
     run(bot.step())
     held = journal.rows("SELECT inventory FROM equity ORDER BY ts DESC LIMIT 1")[0][0]
     assert held == pytest.approx(10.0)  # still the last tight-book price, 0.50
-    clock.t += 1801  # wide for over half an hour: back to the size-adjusted mid
+    clock.t += 7200  # hours later, still wide around the old price: still 0.50
     run(bot.step())
     held = journal.rows("SELECT inventory FROM equity ORDER BY ts DESC LIMIT 1")[0][0]
-    assert held == pytest.approx(20 * (1 - 0.71), abs=0.01)
+    assert held == pytest.approx(10.0)
+    # someone now bids 0.70 for YES: the price has moved past 0.50, NO is worth at most 0.30
+    client.books[YES] = book(bids=(("0.70", 100),), asks=(("0.93", 100),))
+    clock.t += 10
+    run(bot.step())
+    held = journal.rows("SELECT inventory FROM equity ORDER BY ts DESC LIMIT 1")[0][0]
+    assert held == pytest.approx(6.0)

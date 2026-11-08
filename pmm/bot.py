@@ -501,18 +501,24 @@ class Bot:
     def _mark(self, cid: str, book: Any, fallback: Decimal | None, ts: float) -> Decimal | None:
         """What held YES shares are worth: the touch midpoint while the book is tight.
 
-        Once the spread passes 10c, keep the last tight midpoint for a while (one order
-        leaving a thin book is not a price move: 2026-11-08 18:21 read 20 NO bought at
-        0.81 as -$7.80 through the size-adjusted mid), then fall back to that mid.
+        A wider book keeps the last tight midpoint, moved inside the others' bid and ask
+        if the market has left it: one order leaving a thin book is not a price move
+        (2026-11-08 18:21 read 20 NO bought at 0.81 as -$7.80 through the size-adjusted
+        mid), but a bid above the old price is. Never tight while we watched: the mid.
         """
         tight = touch_mid(book)
         if tight is not None:
             self._tight[cid] = (ts, tight)
             return tight
         seen = self._tight.get(cid)
-        if seen is not None and ts - seen[0] <= TIGHT_MARK_SECONDS:
-            return seen[1]
-        return fallback
+        if seen is None:
+            return fallback
+        price = seen[1]
+        if book is not None and book.best_bid is not None and price < book.best_bid:
+            price = book.best_bid
+        if book is not None and book.best_ask is not None and price > book.best_ask:
+            price = book.best_ask
+        return price
 
     async def _dust_value(self, dust: dict[str, MarketInfo], books: dict[str, Any]) -> Decimal:
         """Mark leftover dust at the current mid; forget it once it's gone (merged, redeemed)."""
@@ -926,7 +932,6 @@ class Bot:
 
 
 LIVE_EST_SAMPLES = 2000  # ~5.5 h of 10 s passes
-TIGHT_MARK_SECONDS = 1800  # how long a wide book keeps the last tight-book price
 
 
 def _with_book(market: MarketInfo, book: Any) -> MarketInfo:
