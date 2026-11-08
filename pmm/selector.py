@@ -388,6 +388,7 @@ async def scan(
     quote_share: dict[str, float] | None = None,
     excluded_tagged: frozenset[str] | None = None,
     own_orders: list[Order] | None = None,
+    realized: dict[str, float] | None = None,
 ) -> tuple[list[Candidate], list[Candidate]]:
     """Return (chosen, every evaluated candidate) using live public data."""
     now = now or datetime.now(UTC)
@@ -491,6 +492,11 @@ async def scan(
             c.trading_daily, c.measured = -settings.selection.unmeasured_cost_per_day, False
     if smoother is not None:
         smoother.apply(evaluated)
+    # What a market paid while we quoted it beats what one scan of its book suggests.
+    for c in evaluated:
+        seen = (realized or {}).get(c.market.condition_id)
+        if seen is not None and c.mid is not None and seen < c.expected_daily:
+            c.expected_daily = seen
     apply_quote_share(evaluated, settings, quote_share or {})
     chosen = choose([c for c in evaluated if c.mid is not None], settings, deployable, incumbents)
     return [await enrich(client, c) for c in chosen], evaluated

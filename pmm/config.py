@@ -175,6 +175,8 @@ class SelectionSettings:
     # time, contested ones 0-2%).
     uncontested_quote_share: float = 0.4
     smooth_scans: int = 3  # rank on the median reward estimate of the last N scans (1 = off)
+    # cap a market's estimate at what it paid while we quoted it in the last N hours (0 = off)
+    realized_hours: float = 3.0
     switch_margin: float = 0.3  # a new market must beat a quoted one by this fraction
     tight_band_min_prints: int = 25  # trades needed before quoting closer than band_fraction
     tight_band_min_days: float = 5

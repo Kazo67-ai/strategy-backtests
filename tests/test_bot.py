@@ -664,3 +664,25 @@ def test_a_paused_market_keeps_selling_held_shares_at_the_cheapest_other_price(s
     clock.t += 10
     run(bot.step())
     assert run(exchange.open_orders()) == []  # the old behaviour: everything pulled
+
+
+def test_rescans_get_what_a_market_paid_while_quoted(setup, monkeypatch):
+    import pmm.bot as botmod
+
+    bot, client, exchange, journal, clock = setup
+    for _ in range(31):  # five minutes of two-sided quoting
+        run(bot.step())
+        clock.t += 10
+    paid = bot.realized_daily(clock.t)
+    snaps = [e for (e,) in journal.rows("SELECT est_daily FROM snapshots")]
+    assert paid[CID] == pytest.approx(sum(snaps) / len(snaps))
+    seen = {}
+
+    async def fake_scan(*args, **kwargs):
+        seen.update(kwargs)
+        return [], []
+
+    monkeypatch.setattr(botmod, "scan", fake_scan)
+    run(bot.select_markets())
+    assert seen["realized"] == paid
+    assert bot.realized_daily(clock.t + 4 * 3600) == {}  # older than realized_hours: forgotten

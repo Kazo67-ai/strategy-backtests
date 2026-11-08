@@ -113,6 +113,8 @@ class Bot:
         self._errors = 0
         self.smoother = RewardSmoother(settings.selection.smooth_scans)
         self._pause_log: dict[str, deque[tuple[float, bool]]] = {}  # per pass: (ts, paused)
+        # per pass while quoting both sides: (ts, live reward estimate $/day), for rescans
+        self._live_est: dict[str, deque[tuple[float, float]]] = {}
         self._pause_reason: dict[str, str | None] = {}
         # markets we left holding shares too few to sell (under the min order size): not
         # quoted, but still valued, so equity and the daily loss limit stay honest
@@ -178,6 +180,7 @@ class Bot:
             if len(samples) >= 30
         }
         incumbents = frozenset(self.markets)
+        realized = self.realized_daily(now_ts)
         try:
             # Tags rarely change: refresh the excluded-tag market list once an hour.
             if self._tagged is None or now_ts - self._tagged[0] > TAG_CACHE_SECONDS:
@@ -192,6 +195,7 @@ class Bot:
                 exclude=stuck,
                 exclude_events=frozenset(self._stuck_events),
                 quote_share=quote_share,
+                realized=realized,
                 excluded_tagged=self._tagged[1],
                 own_orders=await self.ex.open_orders() if self.ex.live else None,
             )
@@ -535,6 +539,24 @@ class Bot:
         self.journal.save_stuck(kind, key, until)
         return until
 
+    def realized_daily(self, now_ts: float) -> dict[str, float]:
+        """Average live reward estimate of each market we quoted within ``realized_hours``.
+
+        Scans read thin books in their empty moments: on 2026-11-08 thirteen picks were
+        made on $400/day of estimates that read $114/day once quoted (Miami home value
+        picked at $60/day, live $4.40), and the bot kept coming back to the same ones.
+        """
+        hours = self.s.selection.realized_hours
+        if hours <= 0:
+            return {}
+        since = now_ts - hours * 3600
+        out = {}
+        for cid, samples in self._live_est.items():
+            recent = [est for ts, est in samples if ts >= since]
+            if len(recent) >= 30:  # five minutes of two-sided quoting
+                out[cid] = sum(recent) / len(recent)
+        return out
+
     def paused_seconds(self, cid: str) -> float:
         """Seconds of the recent window this market spent paused (a pass counts until the next)."""
         samples = list(self._pause_log.get(cid, ()))
@@ -642,6 +664,9 @@ class Bot:
             for o in resting
             if (o.side == "BUY") != (o.asset_id == market.yes_asset)
         ]
+        if bids and asks:  # two-sided: what quoting this market really earns right now
+            live = self._live_est.setdefault(market.condition_id, deque(maxlen=LIVE_EST_SAMPLES))
+            live.append((ts, share * float(market.daily_rate)))
         self.journal.snapshot(
             ts,
             market.condition_id,
@@ -875,6 +900,9 @@ class Bot:
             with contextlib.suppress(Exception):
                 await self.ex.cancel_all()
             self.journal.commit()
+
+
+LIVE_EST_SAMPLES = 2000  # ~5.5 h of 10 s passes
 
 
 def _with_book(market: MarketInfo, book: Any) -> MarketInfo:

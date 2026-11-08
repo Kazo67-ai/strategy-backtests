@@ -415,3 +415,25 @@ def test_max_others_spread_skips_books_too_wide_to_price():
     assert any("too wide to price" in r for r in evaluate(market(), wide, s, D(100)).reasons)
     narrow = book(bids=(("0.38", 30),), asks=(("0.41", 30),))
     assert not any("too wide to price" in r for r in evaluate(market(), narrow, s, D(100)).reasons)
+
+
+def test_a_market_that_paid_little_while_quoted_is_ranked_on_that():
+    empty = reward_market(condition_id="0x" + "aa" * 32, question="Empty band?", rate=100, yes="31", no="32")
+    busy = reward_market(condition_id="0x" + "bb" * 32, question="Busy band?", rate=100, yes="41", no="42")
+    client = FakeClient(
+        {
+            "31": book(
+                bids=(("0.40", 30),), asks=(("0.60", 30),)
+            ),  # nobody in the band: reads as half the pool
+            "41": book(bids=(("0.49", 300),), asks=(("0.51", 300),)),  # crowded: a small share
+        },
+        [empty, busy],
+    )
+    s = Settings()
+    s.capital.max_markets = 1
+    s.selection.max_book_width = 100
+    s.selection.measure_limit = 0
+    chosen, _ = asyncio.run(scan(client, s, D(110)))
+    assert chosen[0].market.question == "Empty band?"
+    chosen, _ = asyncio.run(scan(client, s, D(110), realized={"0x" + "aa" * 32: 0.5}))
+    assert chosen[0].market.question == "Busy band?"  # it paid $0.50/day when we quoted it

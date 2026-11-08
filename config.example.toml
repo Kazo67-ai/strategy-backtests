@@ -51,6 +51,7 @@ min_share = 0.0                   # thin only: skip markets where we'd take less
 min_volume_24h = 0                # USD traded in the last 24 h (e.g. 3000 for liquid markets)
 uncontested_quote_share = 0.4     # expected share of time quoting for uncontested markets without history
 smooth_scans = 3                  # rank on the median reward estimate of the last N scans
+realized_hours = 3.0              # cap estimates at what a market paid while we quoted it (last 3 h; 0 = off)
 switch_margin = 0.3               # a new market must beat a quoted one by 30% to replace it
 tight_band_min_prints = 25        # trades needed (over tight_band_min_days) to quote closer than band_fraction
 tight_band_min_days = 5
