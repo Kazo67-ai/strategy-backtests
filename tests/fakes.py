@@ -59,7 +59,7 @@ def sdk_book(asset_id: str, b: Book) -> SimpleNamespace:
         asks=[SimpleNamespace(price=l.price, size=l.size) for l in reversed(b.asks)],
         tick_size=b.tick,
         min_order_size=b.min_order_size,
-        last_trade_price=None,
+        last_trade_price=b.last_trade,
     )
 
 

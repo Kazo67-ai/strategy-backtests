@@ -36,6 +36,7 @@ from pmm.rewards import (
     adjusted_mid,
     competitor_scores,
     estimated_share,
+    mark_price,
     order_score,
     side_scores,
     strip_orders,
@@ -98,6 +99,7 @@ class Bot:
         self.exiting: dict[str, MarketInfo] = {}
         self.last_inventory: dict[str, Inventory] = {}
         self.last_mid: dict[str, Decimal] = {}  # mid of the previous pass, to price fill edge
+        self.last_mark: dict[str, Decimal] = {}  # last value of held shares, for passes without a book
         self.resting: dict[str, list[Order]] = {}
         # last price we quoted per (asset, side): prices fills that settle after the
         # order already left the book
@@ -263,9 +265,14 @@ class Bot:
         await self._revive_late_fills(exact, markets, dust, books, inventories, open_orders)
         resting_mid = dict(self.last_mid)  # the mid while the filled orders were resting
         mids: dict[str, Decimal] = {}
+        marks: dict[str, Decimal] = {}  # what held shares are worth (equity, exposure)
         for cid, market in markets.items():
             book = books.get(market.yes_asset)
             mid = adjusted_mid(book, market.reward_min_size) if book else None
+            mark = mark_price(book, mid if mid is not None else self.last_mark.get(cid))
+            if mark is not None:
+                marks[cid] = mark
+                self.last_mark[cid] = mark
             if exact is None:  # no exact fill feed: infer fills from balance changes
                 self._record_fills(market, inventories[cid], self.last_mid.get(cid, mid), ts)
             else:
@@ -277,7 +284,7 @@ class Bot:
             self._journal_exact_fills(exact, resting_mid)
 
         exposure = sum(
-            (inv.exposure(mids.get(cid, Decimal("0.5"))) for cid, inv in inventories.items()), ZERO
+            (inv.exposure(marks.get(cid, Decimal("0.5"))) for cid, inv in inventories.items()), ZERO
         )
         inventory_full = exposure >= self.s.capital.max_total_inventory_usd
         buy_budget = cash * Decimal(str(1 - self.s.capital.reserve_fraction))
@@ -379,7 +386,7 @@ class Bot:
 
             await self._finish_exit_if_flat(cid, market, inventories[cid])
 
-        inventory_value = sum((inventories[cid].value(mids[cid]) for cid in markets if cid in mids), ZERO)
+        inventory_value = sum((inventories[cid].value(marks[cid]) for cid in markets if cid in marks), ZERO)
         inventory_value += await self._dust_value(dust, books)
         self.journal.equity(ts, float(cash), float(inventory_value))
         if self.risk.update_equity(cash + inventory_value, now):
@@ -504,10 +511,9 @@ class Bot:
                 continue
             book = books.get(market.yes_asset)
             mid = adjusted_mid(book, market.reward_min_size) if book else None
-            if mid is None:
-                mid = self.last_mid.get(cid)
-            if mid is not None:
-                total += inv.value(mid)
+            mark = mark_price(book, mid if mid is not None else self.last_mid.get(cid))
+            if mark is not None:
+                total += inv.value(mark)
         return total
 
     def _note_pause(self, cid: str, ts: float, reason: str | None, market: MarketInfo) -> None:

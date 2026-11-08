@@ -58,6 +58,25 @@ def q_min(q_one: float, q_two: float, mid: float, c: float = SCALING_C) -> float
     return min(q_one, q_two)
 
 
+DISPLAY_SPREAD = Decimal("0.10")
+
+
+def mark_price(book: Book | None, fallback: Decimal | None) -> Decimal | None:
+    """What held YES shares are worth now: Polymarket's displayed price.
+
+    That is the touch midpoint while the spread is at most 10c, else the last trade. The
+    size-adjusted mid used for quoting jumps when one order leaves a thin book: on
+    2026-11-08 18:21 an ask moving 0.22 -> 0.93 read 20 NO bought at 0.81 as -$7.80 and
+    halted four runs on the daily loss limit, while the shares were worth about 0.805.
+    """
+    if book is not None and book.best_bid is not None and book.best_ask is not None:
+        if book.best_ask - book.best_bid <= DISPLAY_SPREAD:
+            return (book.best_bid + book.best_ask) / 2
+    if book is not None and book.last_trade is not None and 0 < book.last_trade < 1:
+        return book.last_trade
+    return fallback
+
+
 def adjusted_mid(book: Book, min_size: Decimal) -> Decimal | None:
     """Midpoint after skipping dust: walk each side until ``min_size`` shares are covered.
 

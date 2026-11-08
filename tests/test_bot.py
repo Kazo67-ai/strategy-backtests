@@ -686,3 +686,21 @@ def test_rescans_get_what_a_market_paid_while_quoted(setup, monkeypatch):
     run(bot.select_markets())
     assert seen["realized"] == paid
     assert bot.realized_daily(clock.t + 4 * 3600) == {}  # older than realized_hours: forgotten
+
+
+def test_a_thin_book_flicker_does_not_mark_held_shares_down(setup):
+    bot, client, exchange, journal, clock = setup
+    run(bot.step())
+    exchange._tokens = {NO: D(20)}  # 20 NO, worth about 0.51 at a 0.49 / 0.51 book
+    clock.t += 10
+    run(bot.step())
+    held = journal.rows("SELECT inventory FROM equity ORDER BY ts DESC LIMIT 1")[0][0]
+    assert held == pytest.approx(10.0)
+    # the 0.51 ask leaves; the next seller is at 0.93 (the size-adjusted mid reads 0.71)
+    from dataclasses import replace
+
+    client.books[YES] = replace(book(bids=(("0.49", 100),), asks=(("0.93", 100),)), last_trade=D("0.50"))
+    clock.t += 10
+    run(bot.step())
+    held = journal.rows("SELECT inventory FROM equity ORDER BY ts DESC LIMIT 1")[0][0]
+    assert held == pytest.approx(10.0)  # still marked at the last trade, 0.50
