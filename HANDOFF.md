@@ -970,6 +970,28 @@ The same five configs as the night test, in `data/6h2/<name>/`, with the side sc
   - Trading includes open positions at mid: all40 ended holding $21 of shares (15 YES Jynxzi 0.70 → 0.655,
     20 NO Kai Cenat 0.14 → 0.115, 12.2 NO Treasury 5.06% 0.70 → 0.73) next to $23 cash.
 
+### Overnight run 2026-11-08 13:13 → 2026-11-09 06:00 UTC (user request; updates every 4 h)
+
+- Same four configs as r5 in `data/r6/` (+ `realized40` from 17:10). Scratchpad `r6_launch.sh` (halt-aware since
+  19:13: a run that halted today stays off until 00:00), `r6_status.py`, `r6_periods.py` (per time of day),
+  `robust_end.py` (segment ends valued at the last tight-book price).
+- **Bug 1, market picks (51e7c92):** scans read thin books in their empty moments and price them at half the pool.
+  13 picks on $400/day of estimates read $114/day once quoted (Miami home value $60 vs $4.40, Bank of Korea $32 vs
+  $1.06); the bot switched every 10 min and came back to the same markets. Now `selection.realized_hours = 3` caps a
+  market's estimate at its live average while we quoted it. Scratchpad `pick_vs_live.py`, `scan_jitter.py`.
+- **Bug 2, phantom loss halts:** held shares were valued at the size-adjusted mid, which jumps when one order leaves a
+  thin book. 18:21: "US gas $4.05 (High)" 0.22 ask left, next 0.93 → 20 NO bought at 0.81 (worth ~0.805) read
+  −$7.80 → four runs halted. e4077dc used Polymarket's display rule (touch mid ≤ 10c, else last trade), **but the
+  book's `last_trade_price` is market-wide** (both tokens report the same 0.760 on Japan Q3 GDP 0.8–1.6%, a NO trade)
+  → 22:21: 15 NO at 0.768 read −$8.42 → all five halted. Final (8eb574c, 6a0a1e5): touch midpoint while the spread is
+  ≤ 10c, else the last tight midpoint clamped into the others' current bid/ask; never tight → the mid.
+- Restarts as segments: −2 at 19:13 (all on e4077dc; originals with `realized_hours = 0`), −3 at 22:35 (8eb574c),
+  −4 at 22:38 (6a0a1e5). The 19:11 relaunch after the first halts was wrong (fresh accounts skip the loss limit):
+  set aside as `data/r6/wrongly-relaunched-*`.
+- **Live-path check before the user's $40 live demo:** all 18 SDK calls of `LiveExchange` and the fields they read exist
+  in polymarket-client 0.14 (no live tests exist; no orders can be sent from the cloud). Every ERROR in 35 recent logs
+  was a network error (98 `TransportError`s, never more than 2 in a row), all recovered.
+
 ## 7. Next steps (in order)
 
 1. **Runs I–L (§6):** S1 and the other fixes are implemented, plus the side scanner.
