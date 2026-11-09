@@ -922,3 +922,33 @@ def test_the_journal_logs_the_uncapped_rule_next_to_the_estimate(setup):
     est, rule = journal.rows("SELECT est_daily, formula_daily FROM snapshots")[0]
     assert est == pytest.approx(5.0)  # capped at half the $10 pool
     assert rule == pytest.approx(10.0)
+
+
+def test_polymarket_live_reward_share_is_journaled_next_to_the_estimate(setup):
+    """Polymarket's own share answers in minutes what the daily payout answers in a day."""
+    bot, client, exchange, journal, clock = setup
+    client.books[YES] = book(bids=(("0.49", 5),), asks=(("0.51", 5),))  # nobody else in the band
+    run(bot.step())
+
+    async def reward_percentages():
+        return {CID: 3.25, "0xelsewhere": 40.0}
+
+    exchange.reward_percentages = reward_percentages
+    run(bot.check_reward_share())
+    assert journal.rows("SELECT condition_id, polymarket_pct, est_pct, rule_pct FROM reward_shares") == [
+        (CID, 3.25, 50.0, 100.0)
+    ]
+
+    async def nothing():
+        return {}  # a market missing from the answer earns nothing now
+
+    exchange.reward_percentages = nothing
+    run(bot.check_reward_share())
+    assert journal.rows("SELECT polymarket_pct FROM reward_shares ORDER BY rowid")[-1] == (0.0,)
+
+
+def test_the_reward_share_check_is_skipped_in_paper_mode(setup):
+    bot, client, exchange, journal, clock = setup
+    run(bot.step())
+    run(bot.check_reward_share())  # PaperExchange has no live share
+    assert journal.rows("SELECT COUNT(*) FROM reward_shares") == [(0,)]

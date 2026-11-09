@@ -87,8 +87,12 @@ def test_check_runs_every_account_read_the_bot_uses(capsys):
         async def earnings(self, day):
             return {}
 
+        async def reward_percentages(self):
+            return {"0xc1": 12.5}
+
     assert asyncio.run(cli._check_account_reads(Exchange())) is False
     out = capsys.readouterr().out
     assert "open orders: 0 open" in out
     assert "account trades (fill feed): FAILED (KeyError" in out
     assert "rewards paid" in out
+    assert "live reward share: readable (1 markets earning now)" in out

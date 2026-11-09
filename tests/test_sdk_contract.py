@@ -35,6 +35,7 @@ SECURE_CALLS = {
     "list_positions": {"status"},
     "list_user_earnings_for_day": {"date"},
     "list_account_trades": {"after"},
+    "get_reward_percentages": set(),
 }
 PUBLIC_CALLS = {
     "get_order_books": {"asset_ids"},

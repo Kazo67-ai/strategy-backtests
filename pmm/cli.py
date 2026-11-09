@@ -84,6 +84,11 @@ async def _check_account_reads(exchange) -> bool:
         ("held positions", exchange.held_markets, lambda r: f"{len(r)} markets with shares"),
         ("account trades (fill feed)", exchange.drain_fills, lambda r: "readable"),
         (
+            "live reward share",
+            exchange.reward_percentages,
+            lambda r: f"readable ({len(r)} markets earning now)",
+        ),
+        (
             f"rewards paid {yesterday}",
             lambda: exchange.earnings(yesterday),
             lambda r: f"${sum(r.values()):.2f}" + _reward_tokens(exchange),

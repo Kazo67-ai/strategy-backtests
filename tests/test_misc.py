@@ -209,3 +209,14 @@ def test_old_journals_get_the_new_snapshot_column(tmp_path):
     j = Journal(path)
     j.snapshot(2.0, "c", mid=0.5, est_daily=1.0, formula_daily=2.0)
     assert j.rows("SELECT ts, formula_daily FROM snapshots ORDER BY ts") == [(1.0, None), (2.0, 2.0)]
+
+
+def test_report_shows_polymarket_live_share_beside_the_estimate():
+    j = Journal(":memory:")
+    j.market(market())
+    j.snapshot(0.0, CID, mid=0.5, est_daily=5.0)
+    j.reward_share(0.0, CID, 2.0, 50.0, 100.0)
+    j.reward_share(300.0, CID, 4.0, 50.0, 100.0)
+    text = report.render(report.build(j), j)
+    assert "Polymarket's live figure: 3.00% vs bot estimate 50.0% (published rule 100.0%)" in text
+    assert "average of 2 checks" in text

@@ -30,6 +30,10 @@ class MarketReport:
     unmarked: int = 0  # fills too recent for the longest horizon
     scoring_ok: int = 0  # live: resting orders Polymarket said were scoring, summed over checks
     scoring_checked: int = 0
+    share_checks: int = 0  # live: Polymarket's own share of the pool, averaged over 5-minute checks
+    share_polymarket: float = 0.0  # %
+    share_estimate: float = 0.0  # % (bot's planning estimate)
+    share_rule: float = 0.0  # % (published rule, uncapped)
 
     @property
     def trading_pnl(self) -> float:
@@ -74,6 +78,13 @@ def build(journal: Journal) -> list[MarketReport]:
             r = reports.setdefault(cid, MarketReport(cid, cid))
             r.scoring_ok += int(ok)
             r.scoring_checked += int(checked)
+
+    for cid, n, real, est, rule in journal.rows(
+        "SELECT condition_id, COUNT(*), AVG(polymarket_pct), AVG(est_pct), AVG(rule_pct) "
+        "FROM reward_shares GROUP BY condition_id"
+    ):
+        r = reports.setdefault(cid, MarketReport(cid, cid))
+        r.share_checks, r.share_polymarket, r.share_estimate, r.share_rule = n, real, est, rule
 
     last_ts = journal.rows("SELECT MAX(ts) FROM snapshots")[0][0] or 0.0
     for ts, cid, outcome, side, price, size, mid in journal.rows(
@@ -175,6 +186,12 @@ def render(reports: list[MarketReport], journal: Journal) -> str:
             lines.append(
                 f"  orders scoring rewards: {r.scoring_ok} of {r.scoring_checked} checked "
                 f"({r.scoring_ok / r.scoring_checked:.0%}; Polymarket's own answer, every 5 min)"
+            )
+        if r.share_checks:
+            lines.append(
+                f"  share of the pool, Polymarket's live figure: {r.share_polymarket:.2f}% "
+                f"vs bot estimate {r.share_estimate:.1f}% (published rule {r.share_rule:.1f}%), "
+                f"average of {r.share_checks} checks"
             )
         lines.append(f"  -> {r.advice()}")
     if not reports:

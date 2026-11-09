@@ -31,6 +31,9 @@ CREATE TABLE IF NOT EXISTS rewards (
     date TEXT, condition_id TEXT, earnings REAL, PRIMARY KEY (date, condition_id)
 );
 CREATE TABLE IF NOT EXISTS events (ts REAL, kind TEXT, condition_id TEXT, detail TEXT);
+CREATE TABLE IF NOT EXISTS reward_shares (
+    ts REAL, condition_id TEXT, polymarket_pct REAL, est_pct REAL, rule_pct REAL
+);
 CREATE TABLE IF NOT EXISTS stuck (kind TEXT, key TEXT, until REAL, PRIMARY KEY (kind, key));
 CREATE TABLE IF NOT EXISTS strikes (kind TEXT, key TEXT, count INTEGER, last REAL, PRIMARY KEY (kind, key));
 """
@@ -96,6 +99,12 @@ class Journal:
 
     def reward(self, date: str, condition_id: str, earnings: float) -> None:
         self.db.execute("INSERT OR REPLACE INTO rewards VALUES (?, ?, ?)", (date, condition_id, earnings))
+
+    def reward_share(self, ts: float, condition_id: str, polymarket: float, est: float, rule: float) -> None:
+        """Polymarket's live share of a market's pool for us, beside the bot's own (in %)."""
+        self.db.execute(
+            "INSERT INTO reward_shares VALUES (?, ?, ?, ?, ?)", (ts, condition_id, polymarket, est, rule)
+        )
 
     def event(self, kind: str, condition_id: str | None = None, detail: str = "") -> None:
         self.db.execute("INSERT INTO events VALUES (?, ?, ?, ?)", (time.time(), kind, condition_id, detail))

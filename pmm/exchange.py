@@ -227,6 +227,10 @@ class LiveExchange:
             return {}
         return await self.client.get_orders_scoring(order_ids=order_ids)
 
+    async def reward_percentages(self) -> dict[str, float]:
+        """Polymarket's current share of each market's reward pool for this account."""
+        return {str(cid): float(pct) for cid, pct in (await self.client.get_reward_percentages()).items()}
+
     async def held_markets(self) -> list[MarketInfo]:
         """Markets where the account holds at least one share (to unwind after a restart)."""
         from pmm.selector import market_from_gamma

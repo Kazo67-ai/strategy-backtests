@@ -5,13 +5,17 @@ Read this first. It supersedes `research/BRIEFING.md`. §0 is the status at a gl
 
 ## 0. Status at a glance
 
-- **What exists:** a working Polymarket liquidity-reward market maker (`pmm`), paper and live modes, 187 offline tests,
+- **What exists:** a working Polymarket liquidity-reward market maker (`pmm`), paper and live modes, 191 offline tests,
   lint clean, CI green on Python 3.11 and 3.13. Small-account settings: `config.small.toml` (€40 / $43, one market).
 - **Pre-live review (2026-11-09 evening, §7d):** twelve live-only problems fixed (merge-check crash, missed reward
   payouts, the bot using the whole wallet, same-day restart lifting the loss limit, silent guard-cancel failure,
   failed trades read as fills, halt ending the process, rescans stopping the quote loop, one-page fill feed,
   balance lag after merges, V2 ids, reward token); `pmm check` runs every account read the bot uses; `pmm report`
   shows paid vs estimated (and the uncapped published rule) per UTC day and how often our orders score.
+- **Fastest answer to the open question (added 2026-11-09 21:10):** live, every 5 min the bot asks Polymarket for its
+  own current share of each market's pool (`get_reward_percentages`) and logs it next to the bot's estimate
+  ("reward share …: Polymarket x% | bot estimate y% (published rule z%)"); `pmm report` averages it per market.
+  The first live hour should show whether the estimate is right, instead of waiting days for payouts.
   **PR #3** holds it. A 5 h paper test of this code runs 2026-11-09 20:46 → 2026-11-10 01:46 UTC (§6, last subsection).
 - **Paper results on Polymarket's real books** (estimated rewards + trading P&L from real prints; §6 has every run):
 
@@ -57,7 +61,7 @@ Read this first. It supersedes `research/BRIEFING.md`. §0 is the status at a gl
 - PR #1 (merged into `main`, up to b433e92) held the first working bot.
 - Branch `claude/serene-goldberg-h7f9yz` → **PR #2**, 75 commits, merged into `main` (72f3ad3).
 - Branch `claude/epic-knuth-t18z7t`: the pre-live review (§7d) on top of `main`; no PR yet.
-- Tests: `python -m pytest -q` (187 pass). Lint: `ruff check pmm tests && ruff format --check pmm tests`.
+- Tests: `python -m pytest -q` (191 pass). Lint: `ruff check pmm tests && ruff format --check pmm tests`.
   CI (`.github/workflows/tests.yml`) runs both on Python 3.11 and 3.13.
 - Commit as `Claude <noreply@anthropic.com>`; a stop hook flags any other identity. Squash agent branches when merging.
 - `data/` and `research/data/` are gitignored: paper journals and sampler databases stay in the container.
@@ -1177,6 +1181,8 @@ The same five configs as the night test, in `data/6h2/<name>/`, with the side sc
    - use an account with no other open orders (cancel-all at start); watch the first 30 min for `order rejected` /
      `order not accepted` / `not scoring rewards` lines. Many `not scoring` lines while alone in the band (edge
      quoting at 0.85) would confirm the prime suspect of §0: then set `alone_band_fraction = 0`;
+   - **within the first hour:** the `reward share` log lines every 5 min compare Polymarket's own share of the pool
+     with the bot's estimate. Polymarket far below the estimate = the reward model is wrong, whatever the payout;
    - any time (rewards are re-read hourly, today's so far included): `python -m pmm --config config.toml report` →
      "Rewards per UTC day: estimated vs paid" and "orders scoring rewards: x of y" per market;
    - suggested variant to build first (not built yet): a `config.calibrate.toml` that quotes only near the band edge
@@ -1281,6 +1287,11 @@ Second round, same evening (user: "do all fixes and improvements"):
     does) instead of `market.v2`, which scanned markets never set. Latent today (0 of 6,002 tokens are V2).
 12. **Reward token**: `earnings` warns once if a payout's `asset_address` isn't the trading collateral (pUSD), and
     `pmm check` prints which token yesterday's rewards came in. The SDK has no conversion call.
+13. **Polymarket's live share of each pool** (`get_reward_percentages`, `{condition_id: percent}`) is read every
+    5 min with the scoring check and journaled in `reward_shares` (Polymarket %, bot estimate %, uncapped rule %),
+    logged at INFO and averaged per market by `pmm report`; a quoted market missing from the answer counts as 0.
+    Read as a percentage (0–100): if the first live values look 100x off against the estimates, they are fractions.
+    Verified from the cloud with a throwaway empty wallet: the real call returns a dict (empty for that wallet).
 Also: snapshots now journal `formula_daily` (the published rule without the 50% lone-share cap; old journals get
 the column on open) and the report's per-day line shows it as "rule"; a failing fill feed warns once per streak.
 

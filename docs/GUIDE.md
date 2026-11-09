@@ -174,7 +174,9 @@ live will not be better.
 3. `python -m pmm run --live`
 4. Watch the log for the first hour. Check on polymarket.com that the orders look
    the way the bot says. `not scoring rewards` warnings mean Polymarket does not count
-   those orders for rewards.
+   those orders for rewards. Every 5 minutes a `reward share` line shows Polymarket's own
+   share of each market's pool next to the bot's estimate: this is the fastest way to see
+   whether the bot's reward estimates are realistic.
 5. `pmm report` compares the rewards Polymarket paid with the bot's estimate per UTC
    day (re-read every hour) and shows how often the orders scored. That tells you
    whether the reward model matches reality for your markets.

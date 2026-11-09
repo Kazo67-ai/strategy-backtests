@@ -119,6 +119,8 @@ class Bot:
         self._errors = 0
         self._scan_task: asyncio.Task | None = None  # a rescan running beside the quote loop
         self._fill_feed_failing = False
+        # the bot's latest pool-share estimate per market: (capped planning share, uncapped rule)
+        self._shares: dict[str, tuple[float, float]] = {}
         self.smoother = RewardSmoother(settings.selection.smooth_scans)
         self._pause_log: dict[str, deque[tuple[float, bool]]] = {}  # per pass: (ts, paused)
         # per pass while quoting both sides: (ts, live reward estimate $/day), for rescans
@@ -375,6 +377,7 @@ class Bot:
                             )
                     self.resting[cid] = kept
                 self.quoted_mid.pop(market.yes_asset, None)
+                self._shares[cid] = (0.0, 0.0)
                 await self._finish_exit_if_flat(cid, market, inventories[cid])
                 if book is not None and mid is not None:  # keep paused markets visible
                     self.journal.snapshot(
@@ -723,6 +726,7 @@ class Bot:
         # capped figure, the live payout tells apart "the cap is too careful" from "the rule
         # as we read it is wrong" (research/minute_report.py found pools empty for hours).
         formula = estimated_share(mine, others, float(mid), max_share=1.0)
+        self._shares[market.condition_id] = (share, formula)
         bids = [
             o.price if o.asset_id == market.yes_asset else ONE - o.price
             for o in resting
@@ -809,6 +813,40 @@ class Bot:
         if missing:
             log.warning("%d of %d resting orders are not scoring rewards", len(missing), len(scoring))
             self.journal.event("not_scoring", None, ",".join(missing))
+
+    async def check_reward_share(self) -> None:
+        """Ask Polymarket what share of each market's pool we earn right now (live only).
+
+        The daily payout takes a day to say whether the reward estimate is right; this
+        answers within minutes. Each market we have orders in is journaled with
+        Polymarket's figure next to the bot's estimate and the uncapped published rule.
+        Polymarket's figure is stored as returned (read as a percentage); a market missing
+        from its answer counts as 0.
+        """
+        ask = getattr(self.ex, "reward_percentages", None)
+        if ask is None:
+            return
+        try:
+            polymarket = await ask()
+        except Exception as error:
+            log.warning("live reward share lookup failed: %s", error)
+            return
+        ts = self.clock()
+        for cid, orders in self.resting.items():
+            if not orders:
+                continue
+            real = float(polymarket.get(cid, 0.0))
+            est, rule = self._shares.get(cid, (0.0, 0.0))
+            self.journal.reward_share(ts, cid, real, est * 100, rule * 100)
+            market = self.markets.get(cid) or self.exiting.get(cid) or self._known.get(cid)
+            log.info(
+                "reward share %s: Polymarket %.2f%% | bot estimate %.1f%% (published rule %.1f%%)",
+                market.question[:50] if market else cid[:12],
+                real,
+                est * 100,
+                rule * 100,
+            )
+        self.journal.commit()
 
     async def record_rewards(self) -> None:
         """Every hour, store the rewards paid per market for today and the last few UTC days.
@@ -1019,6 +1057,7 @@ class Bot:
                     await self.merge_pairs()
                 if self.ex.live and self.clock() - self._last_scoring >= SCORING_CHECK_SECONDS:
                     await self.check_scoring()
+                    await self.check_reward_share()
                 await self.record_rewards()
                 steps += 1
                 if max_steps is not None and steps >= max_steps:
