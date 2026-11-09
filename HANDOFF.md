@@ -1,4 +1,4 @@
-# HANDOFF: Polymarket market maker, state as of 2026-11-09 19:00 UTC
+# HANDOFF: Polymarket market maker, state as of 2026-11-09 20:30 UTC
 
 Read this first. It supersedes `research/BRIEFING.md`. §0 is the status at a glance, §4 is how the bot works today,
 §6 is the full chronological log of every paper test, §7 is what to do next. Details live in the files linked below.
@@ -19,16 +19,17 @@ Read this first. It supersedes `research/BRIEFING.md`. §0 is the status at a gl
 - **The open question is the real payout.** Evidence so far (§6, last three subsections):
   - real maker wallets in the same markets are paid a median **$0.16 per traded market per day** (best $4.64);
   - our paper bot estimates **$15–20/day from one market**;
-  - the 24 h minute sampler (4 h interim) says that by Polymarket's *published* formula and the real books, a
-    one-market bot would earn **$40–70/day**, because many $30–40/day pools have nobody in the band for hours.
+  - the minute sampler (5.4 h of once-a-minute books over 122 markets, stopped early at the user's request) says
+    that by Polymarket's *published* formula and the real books, a one-market bot would earn **$39–61/day**,
+    because many $30–200/day pools have nobody else in the band for hours (26 of 122 markets more than half the time).
   - Formula and books say there is a lot of money; real makers get little. Something in Polymarket's actual scoring
     is not in the published rules or in our reading of the book. Prime suspect: the undocumented
     "size-cutoff-adjusted midpoint", which could put our near-edge quotes outside the band so they score zero.
 - **The only exact test is a live run** on the user's own machine (§7 step 2). The live bot already logs whether each
   order scores (`check_scoring`, every 5 min) and the real daily payout per market (`record_rewards`), and
   `pmm report` shows paid vs estimated per market.
-- **Running now:** `research/minute_sampler.py` until 2026-11-10 14:52 UTC → `research/data/minute.sqlite`
-  (gitignored, local to the container). Then run `python research/minute_report.py` and report the result (§7 step 3).
+- **Nothing is running.** The minute sampler was stopped at 20:17 UTC on 2026-11-09 at the user's request; its data
+  is in `research/data/minute.sqlite` (gitignored, local to the container) and the results are in §6 and §5.
 - **PR #2** (75 commits, everything since PR #1) is open, mergeable and green; the user is merging it on 2026-11-09.
 
 ## 1. The user and the goal
@@ -176,7 +177,11 @@ Every 10 minutes (`snipe_reselect_minutes`; `reselect_minutes` = 60 without snip
 - **Book width** (wide_study, all runs): others' spread < 5¢ netted −$52 over 269 market-hours; 10–15¢ +$1.42/h;
   > 30¢ +$0.41/h. Skipping wide books (`max_others_spread` 0.30) did worst in its live comparison.
 - **Picking estimates** (pick_vs_live, r6): picks were made on $400/day of estimates that read $114/day once quoted
-  (stale 3-scan median); a single fresh look is closer (minute sampler interim).
+  (stale 3-scan median). Per-minute sampling (5.4 h, 356 market-hours): a single fresh look *understates* the next
+  hour (21.6% capped look vs 35.6% hour average); a look that sees an empty band is followed by a 76% average share.
+- **Empty reward bands are common** (minute sampler): of 122 candidate markets, 26 had nobody else in the band more
+  than half of the minutes, 24 for 25–50%, 30 for 1–25%, 42 never. Median value by the published rule: $12.66/day
+  per market; markets alone > 75% of the time: median $43.89/day.
 - **Polymarket API facts**: the order book's `last_trade_price` is the market's last trade on either token; Data API
   v1 is retired; public `list_activity(type=REWARD)` shows any wallet's daily payout but not per market;
   `market_competitiveness` correlates 0.78–0.92 (log) with our measured competition, ratio ~50–180, unit unknown.
@@ -1110,20 +1115,39 @@ The same five configs as the night test, in `data/6h2/<name>/`, with the side sc
   share by Polymarket's per-minute rule, a single look vs the following hour, a one-market bot picking on a single
   look vs on last hour's average ($/day), and our competition vs `market_competitiveness`.
   Scratchpad `sampler_keepalive.sh` relaunches it after a container restart (it appends).
-- **Interim result after 4 h (2026-11-09 14:52–18:52 UTC, 92 markets tracked, ~240 market-hours):**
-  - Many $30–40/day pools had **nobody else in the band for 40–100% of the minutes** (several US Treasury-yield
-    markets at 100%), so by the published rule a bot there gets most or all of the pool.
-  - A single look capped at 50% (the bot's convention) averaged a 22.1% share; the following hour averaged 34.6%.
-    Looks that saw an empty band (89): the next hour averaged **73.6%** — empty bands mostly stay empty. r6's
-    phantom picks came from the stale 3-scan median, not from one-minute gaps.
-  - A one-market bot under the published rule: **$69/day** picking on a single look, **$43/day** picking on last
-    hour's average (3 h of data).
-  - `market_competitiveness` vs our measured others' Q_min: log correlation 0.78 over 65 markets, median ratio 52;
-    no market we saw empty all day was rated contested by Polymarket.
-  - **Reading:** books + published formula say these pools are there for the taking, yet real makers present in the
-    same markets earn ~$0.16 per market per day. So the real scoring must differ from the published rules or from
-    our reading of the book (prime suspect: the size-cutoff-adjusted midpoint putting near-edge quotes out of the
-    band). Only a live account's `check_scoring` / payouts can settle it (§7 step 2).
+- **Result (stopped by the user at 20:17 UTC after 5.4 h: 324 minute samples, 122 markets, 356 market-hours,
+  2026-11-09 14:52–20:17 UTC, evening only):**
+  - How often a 20-share bot would have been **alone in the reward band**, and what the market would pay it per day
+    by the published per-minute rule (share × pool):
+
+    | Alone in the band | Markets | Median $/day |
+    |---|---|---|
+    | never | 42 | $1.04 |
+    | 1–25% of minutes | 30 | $11.18 |
+    | 25–50% | 24 | $26.61 |
+    | 50–75% | 12 | $27.38 |
+    | > 75% | 14 | $43.89 |
+
+    Median over all 122 markets: $12.66/day. Top: South Korea 2026 inflation bracket ($124 pool, alone 47%,
+    $68/day), SNB increase ($67, alone 100%), Bank of Korea no change ($68, 96%), Ornn B200 ≥ $10 ($113, 38%),
+    Jensen Huang divorce by March 2027 ($200, 27%), Lagarde fourth-most votes ($56, 98%), NYC median home value
+    ($53, 100%). Contested ones pay little: UK inflation 0.8% share, Miami home value 4.2%, Bank of Korea hike 2.4%.
+  - **Single look vs the next hour:** a look capped at 50% (the bot's convention) averaged 21.6%; the following hour
+    averaged 35.6%. Looks that saw an empty band (128): the next hour averaged **76.0%**. Empty bands mostly stay
+    empty; r6's phantom picks came from the stale 3-scan median, not from one-minute gaps.
+  - **A one-market bot under the published rule:** $12.76 in 5 h (**$61/day**) picking on a single look each hour;
+    $8.20 (**$39/day**) picking on last hour's average (the `realized_hours` idea did worse here).
+  - `market_competitiveness` vs our measured others' Q_min: log correlation 0.79 over 92 markets, median ratio 46;
+    no market we saw empty all day was rated contested by Polymarket — so our reading of competition matches
+    Polymarket's own figure.
+  - **Reading:** the published formula and the real books say these pools are there for the taking (a one-market bot
+    $39–61/day; the paper bot's own estimate $15–20/day is lower because it caps a lone share at 50% and pauses a lot).
+    Yet real makers present in the same markets are paid ~$0.16 per market per day. Both can't be true, so Polymarket's
+    actual scoring must differ from the published rules or from our reading of the book. Prime suspect: the
+    undocumented size-cutoff-adjusted midpoint putting near-edge quotes outside the band (zero score); other
+    possibilities: unpublished eligibility rules, or pools listed but not fully paid. Only a live account's
+    `check_scoring` and daily payouts can settle it (§7 step 2). The full report text is reproducible with
+    `python research/minute_report.py`.
 
 ## 7. Next steps (in order)
 
@@ -1141,10 +1165,10 @@ The same five configs as the night test, in `data/6h2/<name>/`, with the side sc
      estimate at near-zero trading risk;
    - then scale the estimator by the measured factor (or use `get_reward_percentages` live) so markets are picked
      on real numbers.
-3. **Finish the minute sampler** (running until 2026-11-10 14:52 UTC): `python research/minute_report.py`. Report:
-   per-market day shares, single look vs next hour, one-market bot $/day (single look vs last hour), competitiveness
-   correlation. Then stop it (it stops itself) and tell the user. If the container restarted, run
-   `sampler_keepalive.sh` logic: relaunch with the remaining hours, appending to the same database.
+3. **Minute sampler: stopped early (5.4 h, evening only).** Results in §6. If a full day is wanted (it should
+   include a night, the best period), rerun `python research/minute_sampler.py --hours 24` (it appends to
+   `research/data/minute.sqlite`) and then `python research/minute_report.py`. It doesn't need money and can't
+   answer the real-payout question; the live run (step 2) can.
 4. **Decisions waiting for data:**
    - edge quoting: better on Friday afternoon (+$1.55), worse overnight (−$3.48 vs no edge). Maybe edge by day,
      closer at night; needs more runs or the live payout data;
