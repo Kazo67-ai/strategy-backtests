@@ -49,8 +49,12 @@ DAYS = 7
 
 async def makers_of(h: httpx.AsyncClient, cid: str) -> dict[str, list[float]]:
     """Maker wallets in a market's last 500 trades, with their fill sizes."""
-    full = (await h.get(TRADES, params={"condition_id": cid, "taker_only": "false", "limit": 500})).json()["data"]
-    taker = (await h.get(TRADES, params={"condition_id": cid, "taker_only": "true", "limit": 500})).json()["data"]
+    full = (await h.get(TRADES, params={"condition_id": cid, "taker_only": "false", "limit": 500})).json()[
+        "data"
+    ]
+    taker = (await h.get(TRADES, params={"condition_id": cid, "taker_only": "true", "limit": 500})).json()[
+        "data"
+    ]
     takers = {(t["transaction_hash"], t["proxy_wallet"]) for t in taker}
     out: dict[str, list[float]] = collections.defaultdict(list)
     for t in full:
@@ -71,14 +75,19 @@ async def main() -> None:
 
     async with httpx.AsyncClient(timeout=30) as h, AsyncPublicClient() as pm:
         markets = {}
-        async for rm in pm.list_reward_markets(order_by="rate_per_day", sort_direction="DESC", page_size=500).iter_items():
+        async for rm in pm.list_reward_markets(
+            order_by="rate_per_day", sort_direction="DESC", page_size=500
+        ).iter_items():
             m = market_from_reward(rm, now)
             if m is not None:
                 markets[m.condition_id] = m
             if len(markets) >= args.markets:
                 break
-        print(f"{len(markets)} reward markets, pools ${min(float(m.daily_rate) for m in markets.values()):.0f}"
-              f"-{max(float(m.daily_rate) for m in markets.values()):.0f}/day", flush=True)
+        print(
+            f"{len(markets)} reward markets, pools ${min(float(m.daily_rate) for m in markets.values()):.0f}"
+            f"-{max(float(m.daily_rate) for m in markets.values()):.0f}/day",
+            flush=True,
+        )
 
         async def one(cid: str):
             async with sem:
@@ -92,20 +101,27 @@ async def main() -> None:
             for w, sizes in mk.items():
                 seen[w][cid] = sizes
         local = {w: c for w, c in seen.items() if len(c) <= args.max_markets_per_wallet}
-        print(f"{len(seen)} maker wallets; {len(local)} make in at most {args.max_markets_per_wallet} of these markets", flush=True)
+        print(
+            f"{len(seen)} maker wallets; {len(local)} make in at most {args.max_markets_per_wallet} of these markets",
+            flush=True,
+        )
 
         async def history(w: str):
             """All markets the wallet traded in over DAYS (any market, not only reward ones) and its rewards."""
             async with sem:
                 try:
                     traded, n = set(), 0
-                    async for a in pm.list_activity(user=w, activity_types=["TRADE"], start=since, page_size=500).iter_items():
+                    async for a in pm.list_activity(
+                        user=w, activity_types=["TRADE"], start=since, page_size=500
+                    ).iter_items():
                         traded.add(a.condition_id)
                         n += 1
                         if n >= 2000:
                             break
                     daily = collections.Counter()
-                    async for a in pm.list_activity(user=w, activity_types=["REWARD"], start=since, page_size=100).iter_items():
+                    async for a in pm.list_activity(
+                        user=w, activity_types=["REWARD"], start=since, page_size=100
+                    ).iter_items():
                         daily[a.timestamp.date().isoformat()] += float(a.amount)
                     return w, traded, daily
                 except Exception:
@@ -118,8 +134,15 @@ async def main() -> None:
             cid = next(iter(local[w]))
             if traded != {cid}:
                 continue
-            rows.append({"wallet": w, "condition_id": cid, "reward_per_day": sum(daily.values()) / DAYS,
-                         "days_paid": len(daily), "fill_sizes": local[w][cid]})
+            rows.append(
+                {
+                    "wallet": w,
+                    "condition_id": cid,
+                    "reward_per_day": sum(daily.values()) / DAYS,
+                    "days_paid": len(daily),
+                    "fill_sizes": local[w][cid],
+                }
+            )
         print(f"{len(rows)} wallets traded in exactly one reward market and were paid rewards", flush=True)
 
         books = await fetch_books(pm, [markets[r["condition_id"]].yes_asset for r in rows])
@@ -127,24 +150,35 @@ async def main() -> None:
             m = markets[r["condition_id"]]
             book = books.get(m.yes_asset)
             c = evaluate(m, book, settings, Decimal(36)) if book is not None else None
-            r.update(question=m.question, pool=float(m.daily_rate), min_size=float(m.reward_min_size),
-                     realized_share=r["reward_per_day"] / float(m.daily_rate),
-                     predicted_share=c.share if c is not None and c.mid is not None else None)
+            r.update(
+                question=m.question,
+                pool=float(m.daily_rate),
+                min_size=float(m.reward_min_size),
+                realized_share=r["reward_per_day"] / float(m.daily_rate),
+                predicted_share=c.share if c is not None and c.mid is not None else None,
+            )
 
     OUT.mkdir(exist_ok=True)
     path = OUT / f"real_share_{now:%Y%m%dT%H%M}.json"
     path.write_text(json.dumps(rows, indent=1, default=str))
-    print(f"\n{'market':46} {'pool':>5} {'paid/day':>8} {'real share':>10} {'model share':>11} {'fill size':>9}")
+    print(
+        f"\n{'market':46} {'pool':>5} {'paid/day':>8} {'real share':>10} {'model share':>11} {'fill size':>9}"
+    )
     for r in sorted(rows, key=lambda r: -r["reward_per_day"]):
         ps = r["predicted_share"]
-        print(f"{r['question'][:46]:46} {r['pool']:5.0f} {r['reward_per_day']:8.2f} {r['realized_share']:10.1%}"
-              f" {(f'{ps:.1%}' if ps is not None else '-'):>11} {statistics.median(r['fill_sizes']):9.1f}")
+        print(
+            f"{r['question'][:46]:46} {r['pool']:5.0f} {r['reward_per_day']:8.2f} {r['realized_share']:10.1%}"
+            f" {(f'{ps:.1%}' if ps is not None else '-'):>11} {statistics.median(r['fill_sizes']):9.1f}"
+        )
     both = [r for r in rows if r["predicted_share"]]
     if both:
         ratios = [r["realized_share"] / r["predicted_share"] for r in both]
-        print(f"\nreal / model share over {len(both)} makers: median {statistics.median(ratios):.2f}, "
-              f"quartiles {statistics.quantiles(ratios, n=4)[0]:.2f}-{statistics.quantiles(ratios, n=4)[2]:.2f}"
-              if len(both) >= 4 else f"\nreal / model share: {[round(x, 2) for x in ratios]}")
+        print(
+            f"\nreal / model share over {len(both)} makers: median {statistics.median(ratios):.2f}, "
+            f"quartiles {statistics.quantiles(ratios, n=4)[0]:.2f}-{statistics.quantiles(ratios, n=4)[2]:.2f}"
+            if len(both) >= 4
+            else f"\nreal / model share: {[round(x, 2) for x in ratios]}"
+        )
     print(f"saved {path}")
 
 

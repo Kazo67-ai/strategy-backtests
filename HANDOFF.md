@@ -1024,6 +1024,27 @@ The same five configs as the night test, in `data/6h2/<name>/`, with the side sc
 - Conclusion: no money-free way to measure our own payout. The estimate is likely optimistic; the live account's own
   daily earnings (journaled by `record_rewards`, shown by `pmm report`) are the calibration.
 
+### Formula audit and 24 h minute sampler (2026-11-09, user request)
+
+- **Audit of `pmm/rewards.py` against the documented rules** (docs.polymarket.com is blocked in the cloud session;
+  checked against the rules recorded in §5, `docs/GUIDE.md` §4.2 and the module docstring):
+  - S = ((v−s)/v)² × size, Q_one/Q_two sides, Q_min with c = 3 inside 10–90¢ and two-sided only outside,
+    min size per order, per-minute normalisation, daily epoch: all implemented as documented.
+  - The pool: every one of the 400 largest listings has exactly one active `rewards_config`; `_active_rate`
+    reads it with its date window. No double counting.
+  - Our estimates are conservative in two places: others are counted as the mean of their two sides (overstates
+    one-sided makers) and our share is capped at 50% where the rule would give 100% when alone.
+  - **Unknowns only a live account can settle** (`get_orders_scoring`, daily earnings): the exact
+    "size-cutoff-adjusted midpoint" (edge quotes at 0.85 of the band leave ~0.15 × v of margin, about half a tick on
+    a 3.5¢ band); whether other makers' orders inside an aggregated level each reach the min size; payout rounding.
+- **`research/minute_sampler.py`** (running 2026-11-09 14:52 → 2026-11-10 14:52 UTC, `research/data/minute.sqlite`):
+  once a minute at a random second, the book of every candidate market (the bot's eligible scan list, refreshed
+  hourly), others' Q per side, and a 20-share bot's Q at the band and at the edge; hourly, the scan's own estimate
+  and Polymarket's `market_competitiveness`. **`research/minute_report.py`** turns it into: each market's day-average
+  share by Polymarket's per-minute rule, a single look vs the following hour, a one-market bot picking on a single
+  look vs on last hour's average ($/day), and our competition vs `market_competitiveness`.
+  Scratchpad `sampler_keepalive.sh` relaunches it after a container restart (it appends).
+
 ## 7. Next steps (in order)
 
 1. **Runs I–L (§6):** S1 and the other fixes are implemented, plus the side scanner.
