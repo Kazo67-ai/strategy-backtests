@@ -9,6 +9,7 @@ max_markets = 4             # four min-size quotes fit ~$88; rewards only need t
 max_total_inventory_usd = 60  # directional exposure across markets before new buys stop
 
 [quoting]
+alone_band_fraction = 0.85       # alone in the reward band: quote near its edge (same share, fewer fills; 0 = off)
 band_fraction = 0.6         # 0 = at the mid (max reward, max fills), 1 = band edge (no reward); 0.6 from research/study.py
 min_ticks_from_mid = 1
 size_multiplier = 1.0       # order size = market's reward min size x this
@@ -30,14 +31,27 @@ book_limit = 150
 # Fast markets where professional latency wins. Remove an entry only with data.
 # "temperature": weather markets lost on real trades in research/weather.py.
 # " released by ", " released on ", " debut ": AI-model release/debut markets are toxic (research/BEST_MARKETS.md).
-exclude_keywords = ["up or down", "bitcoin", "ethereum", "solana", "xrp", " vs. ", " vs ", "o/u", "spread:", "temperature", " released by ", " released on ", " released between ", " release by ", " eliminated ", " debut "]
+exclude_keywords = ["up or down", "bitcoin", "ethereum", "solana", "xrp", " vs. ", " vs ", "o/u", "spread:", "temperature", " released by ", " released on ", " released between ", " release by ", " eliminated ", " debut ", " advance to the ", "round of 16", "round of 32", "quarterfinal", "semifinal", " singles ", " doubles ", "win the match", "launch a token", "appear at", "halftime", "approval rating", "#1 ", "#2 ", " song", "billboard", "spotify", "steam ", "app store", "netflix", "top seller", "box office", "monthly listeners", "ai lab", "best ai", "ai model", "largest company", "chinese ai", "-to-video", "-to-image", "text-to-", "ceasefire", "houthi", "putin", "israel x iran", "ben gurion", "airlines suspend", "hezbollah", "military action", "lebanon", "target israel", "hamas", "airstrike", "invade", "invasion", "quarterly earnings", "comp sales", "comparable sales"]
+# Polymarket tags to skip entirely (live sports move faster than any guard)
+exclude_tag_slugs = ["sports", "esports"]
 # Specialise: only markets whose question contains one of these words.
 include_keywords = []
 pinned_condition_ids = []
 reselect_minutes = 60
 max_book_width = 3.0              # skip books whose spread exceeds this many reward bands
+max_others_spread = 0             # skip books whose others' spread exceeds this price (e.g. 0.30; 0 = off: wide books paid)
 skip_dates_within_hours = 72      # skip questions about a date that is past or this close (0 = off)
+max_paused_fraction = 0.5         # swap out a market paused more than half of the last...
+paused_window_minutes = 30        # ...30 minutes (stuck in volatility pauses)
+stuck_exclude_minutes = 60        # keep a stuck market and its event's siblings out this long
+stuck_exclude_max_minutes = 720   # each repeat within a day doubles it, up to 12 h
+max_markets_per_event = 1         # one news item moves every market of an event (dates, parties)
+max_share = 1.0                   # liquid only: skip markets where we'd take more of the pool (e.g. 0.3)
+min_share = 0.0                   # thin only: skip markets where we'd take less (e.g. 0.3)
+min_volume_24h = 0                # USD traded in the last 24 h (e.g. 3000 for liquid markets)
+uncontested_quote_share = 0.4     # expected share of time quoting for uncontested markets without history
 smooth_scans = 3                  # rank on the median reward estimate of the last N scans
+realized_hours = 3.0              # cap estimates at what a market paid while we quoted it (last 3 h; 0 = off)
 switch_margin = 0.3               # a new market must beat a quoted one by 30% to replace it
 tight_band_min_prints = 25        # trades needed (over tight_band_min_days) to quote closer than band_fraction
 tight_band_min_days = 5
@@ -54,10 +68,17 @@ unmeasured_cost_per_day = 0.25    # charged when a market has no trade history
 
 [risk]
 max_daily_loss_usd = 10     # mark-to-mid loss per UTC day that stops the bot
+loss_check_passes = 6       # ...judged on the median of this many passes (~1 min): thin-book mids flicker
+quiet_hours_utc = []        # e.g. [[15, 18]]: pull all quotes in these UTC hours (US morning news)
 vol_window_seconds = 120
 vol_move_limit = 0.03       # mid range within the window that triggers a cooldown
+vol_confirm = true          # ...only if the move is still there on the next pass (flashes don't count)
+exit_during_pause = true    # paused markets keep offering held shares at the cheapest other seller's price
 cooldown_seconds = 600
-guard_move = 0.03           # websocket guard: jump that pulls quotes immediately
+guard_move = 0.03           # websocket guard: jump that pulls quotes immediately...
+guard_fraction = 0.7        # ...or 70% of the way to our nearest order, whichever is smaller
+max_touch_spread = 0.2      # never quote when others' best bid and ask are further apart (no price)
+burn_after_fill_hours = 0   # after a fill, leave the market and its event this long (0 = off; staying paid in tests)
 stop_file = "STOP"          # create this file to stop the bot cleanly
 
 # Scheduled news you know about: debates, data releases, court dates, games.

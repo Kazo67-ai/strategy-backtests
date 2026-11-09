@@ -58,8 +58,20 @@ def quote_prices(
 
     bid = floor_tick(center - distance, tick)
     ask = ceil_tick(center + distance, tick)
+    # Rounding away from the mid can land on the band edge, where an order scores nothing:
+    # at 0.85 of a 4.5c band, a 0.575 mid gave a 0.53 bid, 4.5c out (the 6 h test lost half
+    # its passes in the best markets that way). Keep both quotes strictly inside the band.
+    band = market.reward_max_spread
+    bid = max(bid, floor_tick(mid - band, tick) + tick)
+    ask = min(ask, ceil_tick(mid + band, tick) - tick)
     bid = min(bid, book.best_ask - tick)
     ask = max(ask, book.best_bid + tick)
+    # The scoring mid skips thin levels, so it can sit far from the touch (0.76 against a
+    # 0.70 / 0.75 book in run I). Never bid above or offer below the touch mid itself:
+    # that made us the best price by several ticks and the first one hit.
+    touch = (book.best_bid + book.best_ask) / 2
+    bid = min(bid, floor_tick(touch - tick * params.min_ticks_from_mid, tick))
+    ask = max(ask, ceil_tick(touch + tick * params.min_ticks_from_mid, tick))
     bid = max(bid, tick)
     ask = min(ask, ONE - tick)
     if bid >= ask:
@@ -109,6 +121,25 @@ def build_quotes(
         buys.append(DesiredOrder(market.no_asset, "BUY", ONE - ask, size, "ask"))
 
     orders.extend(_fit_budget(buys, buy_budget, net, market))
+    return orders
+
+
+def pause_exits(market: MarketInfo, book: Book, inventory: Inventory) -> list[DesiredOrder]:
+    """Sells that keep working held shares while quoting is paused.
+
+    Each joins the cheapest other seller of that token, never below it, so a price jump
+    can't make us sell cheaper than the market already offers. Without these, run
+    small30mid (2026-11-05) held 20 NO for 40+ minutes with no order up: a flickering book
+    kept it paused, and the shares it could not sell left no cash for another market.
+    """
+    orders: list[DesiredOrder] = []
+    if inventory.yes >= market.min_order_size and book.best_ask is not None and book.best_ask < ONE:
+        orders.append(DesiredOrder(market.yes_asset, "SELL", book.best_ask, _shares(inventory.yes), "exit"))
+    # The cheapest NO seller mirrors the best YES buyer: selling NO at p == buying YES at 1 - p.
+    if inventory.no >= market.min_order_size and book.best_bid is not None and book.best_bid > 0:
+        orders.append(
+            DesiredOrder(market.no_asset, "SELL", ONE - book.best_bid, _shares(inventory.no), "exit")
+        )
     return orders
 
 

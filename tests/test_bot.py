@@ -24,6 +24,10 @@ class Clock:
 def setup(tmp_path):
     settings = Settings()
     settings.quoting.band_fraction = 0.5  # the price arithmetic below assumes 0.5
+    # These tests check other mechanics; edge quoting and leaving after a fill (on by
+    # default) are switched on explicitly where they are tested.
+    settings.quoting.alone_band_fraction = 0
+    settings.risk.burn_after_fill_hours = 0
     settings.risk.stop_file = str(tmp_path / "STOP")
     client = FakeClient({YES: book()})
     exchange = PaperExchange(client, D(110))
@@ -75,9 +79,11 @@ def test_volatility_pulls_quotes(setup):
 def test_guard_cancels_on_websocket_jump(setup):
     bot, client, exchange, journal, clock = setup
     run(bot.step())
-    run(bot.on_tick(YES, D("0.50")))
+    run(bot.on_tick(YES, D("0.49"), D("0.51")))
     assert run(exchange.open_orders())
-    run(bot.on_tick(YES, D("0.54")))
+    run(bot.on_tick(YES, D("0.49"), D("0.50")))  # the others' ask drops a cent: mid -0.5c
+    assert run(exchange.open_orders())
+    run(bot.on_tick(YES, D("0.44"), D("0.46")))  # mid 0.50 -> 0.475
     assert run(exchange.open_orders()) == []
     # the REST book did not move (dust flashed through top of book): requote next pass
     assert not bot.risk.cooling_down(CID, clock.t)
@@ -116,6 +122,7 @@ def test_fetch_books_batches_and_skips_unknown_ids():
 def test_daily_loss_limit_halts_and_cancels(setup):
     bot, client, exchange, journal, clock = setup
     bot.s.risk.max_daily_loss_usd = D(5)
+    bot.s.risk.loss_check_passes = 1  # every reading counts (smoothing has its own test)
     run(bot.step())
     exchange._cash -= D(10)  # simulate a loss
     clock.t += 10
@@ -167,6 +174,7 @@ def test_deselected_market_only_unwinds(setup):
 
 def test_fill_that_settles_late_is_priced_from_the_last_quote(setup):
     bot, client, exchange, journal, clock = setup
+    exchange.drain_fills = None  # an exchange without an exact fill feed: infer from balances
     run(bot.step())
     bot.resting = {CID: []}  # the order already left the book when the balance moved
     exchange._tokens = {YES: D(20)}
@@ -226,3 +234,484 @@ def test_per_market_band_is_used_for_quoting(setup):
 
     bot, client, exchange, journal, clock = setup
     assert bot._params_for(replace(market(), band_fraction=0.4)).band_fraction == 0.4
+
+
+def test_guard_fires_before_the_price_reaches_our_orders(setup):
+    bot, client, exchange, journal, clock = setup
+    run(bot.step())
+    ref = bot.quoted_mid[YES]
+    quoted, threshold = ref.mid, ref.threshold
+    bid = max(o.price for o in run(exchange.open_orders()) if o.asset_id == YES)
+    assert threshold < quoted - bid  # fires before the mid reaches our bid
+    assert threshold < D("0.03")  # tighter than the old fixed 3c
+    run(bot.on_tick(YES, ref.bid, ref.ask - threshold))  # others' mid moves threshold / 2
+    assert run(exchange.open_orders())  # small wiggle: quotes stay
+    run(bot.on_tick(YES, ref.bid, ref.ask - 2 * threshold))  # ... and a full threshold
+    assert run(exchange.open_orders()) == []  # pulled before the bid could fill
+
+
+def test_pauses_are_logged_even_without_open_orders_and_resume(setup):
+    bot, client, exchange, journal, clock = setup
+    run(bot.step())
+    run(bot.on_tick(YES, D("0.44"), D("0.46")))  # guard cancels everything first
+    assert run(exchange.open_orders()) == []
+    bot.risk.start_cooldown(CID, clock.t)
+    clock.t += 10
+    run(bot.step())
+    kinds = [k for (k,) in journal.rows("SELECT kind FROM events ORDER BY ts")]
+    assert "pause" in kinds  # logged although no orders were left to pull
+    paused = journal.rows("SELECT bid, ask, est_daily FROM snapshots ORDER BY ts DESC LIMIT 1")
+    assert paused == [(None, None, 0.0)]  # paused markets stay visible
+    clock.t += bot.s.risk.cooldown_seconds + 10
+    run(bot.step())
+    assert [k for (k,) in journal.rows("SELECT kind FROM events")][-1] == "resume"
+
+
+def test_stuck_markets_are_swapped_out_at_the_next_rescan(setup, monkeypatch):
+    import pmm.bot as botmod
+
+    bot, client, exchange, journal, clock = setup
+    for i in range(181):  # a full 30-min window, three passes in four paused
+        bot._note_pause(CID, clock.t + i * 10, "price moving" if i % 4 else None, market())
+    clock.t += 1800
+    assert bot.paused_fraction(CID) == pytest.approx(0.75, abs=0.01)
+    assert bot.paused_seconds(CID) > 900
+    seen = {}
+
+    async def fake_scan(*args, **kwargs):
+        seen.update(kwargs)
+        return [], []
+
+    monkeypatch.setattr(botmod, "scan", fake_scan)
+    run(bot.select_markets())
+    assert CID in seen["exclude"] and CID not in seen["incumbents"]
+    assert ("stuck",) in journal.rows("SELECT kind FROM events")
+
+
+def test_dust_left_after_exiting_still_counts_in_equity(setup):
+    bot, client, exchange, journal, clock = setup
+    run(bot.step())
+    exchange._tokens = {YES: D("0.58")}  # a fill too small to sell (min order 5)
+    bot.set_markets([])
+    clock.t += 10
+    run(bot.step())  # exits the market, keeps the dust
+    assert CID in bot.dust
+    clock.t += 10
+    run(bot.step())
+    cash, inventory = journal.rows("SELECT cash, inventory FROM equity ORDER BY ts DESC LIMIT 1")[0]
+    assert inventory == pytest.approx(0.58 * 0.50)  # valued at the mid, not dropped
+    exchange._tokens = {}  # merged or redeemed
+    clock.t += 10
+    run(bot.step())
+    assert CID not in bot.dust
+
+
+def test_stuck_markets_and_their_event_stay_excluded_for_a_while(setup, monkeypatch):
+    from dataclasses import replace
+
+    import pmm.bot as botmod
+
+    bot, client, exchange, journal, clock = setup
+    bot.markets = {CID: replace(market(), event_id="ev1")}
+    for i in range(181):
+        bot._note_pause(CID, clock.t + i * 10, "price moving", market())
+    calls = []
+
+    async def fake_scan(*args, **kwargs):
+        calls.append(kwargs)
+        return [], []
+
+    monkeypatch.setattr(botmod, "scan", fake_scan)
+    run(bot.select_markets())  # marks it stuck
+    bot.markets = {}  # it was swapped out
+    clock.t += 30 * 60
+    run(bot.select_markets())  # 30 min later: still excluded, siblings too
+    assert CID in calls[-1]["exclude"] and "ev1" in calls[-1]["exclude_events"]
+    clock.t += 31 * 60
+    run(bot.select_markets())  # after 61 min it may come back
+    assert CID not in calls[-1]["exclude"] and not calls[-1]["exclude_events"]
+
+
+def test_a_dropped_connection_is_retried_at_once(setup, monkeypatch):
+    bot, client, exchange, journal, clock = setup
+    bot.s.runtime.websocket_guard = False
+
+    class TransportError(Exception):
+        pass
+
+    calls = {"step": 0, "sleep": 0}
+    real_step = bot.step
+
+    async def flaky_step():
+        calls["step"] += 1
+        if calls["step"] == 1:
+            raise TransportError("Request failed")
+        await real_step()
+
+    async def no_select():
+        bot._last_select = clock.t
+
+    async def fake_sleep(_):
+        calls["sleep"] += 1
+
+    bot.step = flaky_step
+    bot.select_markets = no_select
+    monkeypatch.setattr("pmm.bot.asyncio.sleep", fake_sleep)
+    run(bot.run(max_steps=1))
+    assert calls == {"step": 2, "sleep": 0}  # retried without waiting a pass
+
+
+def test_dropped_incumbents_are_logged_with_the_reason(setup, monkeypatch):
+    import pmm.bot as botmod
+    from pmm.selector import Candidate
+
+    bot, client, exchange, journal, clock = setup
+    gone = Candidate(market(), reasons=["book 5.0x wider than the reward band"])
+
+    async def fake_scan(*args, **kwargs):
+        return [], [gone]
+
+    monkeypatch.setattr(botmod, "scan", fake_scan)
+    run(bot.select_markets())
+    assert journal.rows("SELECT kind, detail FROM events WHERE kind = 'dropped'") == [
+        ("dropped", "book 5.0x wider than the reward band")
+    ]
+
+
+def test_each_market_gets_the_cash_it_was_chosen_with(setup):
+    bot, client, exchange, journal, clock = setup
+    big = market(condition_id="big", yes_asset="b1", no_asset="b2")
+    bot.markets = {CID: market(), "big": big}
+    bot.planned_capital = {CID: D(18), "big": D(46)}
+    budgets = bot._budgets(D(88))
+    assert budgets["big"] == pytest.approx(D("50.6"))  # 46 + 10%, not an equal $44 split
+    assert budgets[CID] == pytest.approx(D("19.8"))
+    squeezed = bot._budgets(D(32))  # less cash than planned: scaled, still proportional
+    assert squeezed["big"] / squeezed[CID] == pytest.approx(D(46) / D(18))
+
+
+def test_a_paused_market_being_left_still_finishes_its_exit(setup):
+    bot, client, exchange, journal, clock = setup
+    run(bot.step())
+    bot.set_markets([])  # deselected while it can't quote
+    bot.risk.start_cooldown(CID, clock.t)
+    clock.t += 10
+    run(bot.step())
+    assert CID not in bot.exiting
+    assert ("exited",) in journal.rows("SELECT kind FROM events")
+
+
+def test_exact_fills_are_priced_at_the_order_that_filled(setup):
+    bot, client, exchange, journal, clock = setup
+    run(bot.step())  # bid 0.48 resting on the paper exchange
+    bot.resting[CID] = [o for o in bot.resting[CID]]  # the bot's view...
+    bot.last_quote = {k: D("0.47") for k in bot.last_quote}  # ...was requoted meanwhile
+    client.books[YES] = book(bids=(("0.47", 100),), asks=(("0.48", 100),))
+    clock.t += 10
+    run(bot.step())
+    assert journal.rows("SELECT side, price FROM fills") == [("BUY", 0.48)]
+
+
+def test_stuck_exclusions_survive_a_restart(setup):
+    from pmm.bot import Bot
+
+    bot, client, exchange, journal, clock = setup
+    journal.save_stuck("market", CID, clock.t + 600)
+    journal.save_stuck("event", "ev1", clock.t + 600)
+    journal.save_stuck("market", "old", clock.t - 1)  # already expired
+    again = Bot(bot.s, exchange, client, journal, clock=clock)
+    assert again._stuck_until == {CID: clock.t + 600}
+    assert again._stuck_events == {"ev1": clock.t + 600}
+
+
+def test_one_cooldown_right_after_joining_is_not_stuck(setup, monkeypatch):
+    import pmm.bot as botmod
+
+    bot, client, exchange, journal, clock = setup
+    for i in range(61):  # joined 10 min ago, paused 9 of them: one ordinary cooldown
+        bot._note_pause(CID, clock.t + i * 10, "price moving" if 2 < i < 57 else None, market())
+    clock.t += 600
+    assert bot.paused_fraction(CID) > 0.5  # the old rule swapped this out (run H)
+    seen = {}
+
+    async def fake_scan(*args, **kwargs):
+        seen.update(kwargs)
+        return [], []
+
+    monkeypatch.setattr(botmod, "scan", fake_scan)
+    run(bot.select_markets())
+    assert CID not in seen["exclude"] and CID in seen["incumbents"]
+    # nor is it valued as if it were paused 90% of the time: 9 of the 30-min window
+    assert seen["quote_share"][CID] == pytest.approx(1 - 540 / 1800, abs=0.01)
+
+
+def test_repeat_offenders_stay_out_longer(setup, monkeypatch):
+    from dataclasses import replace
+
+    import pmm.bot as botmod
+
+    async def fake_scan(*args, **kwargs):
+        return [], []
+
+    monkeypatch.setattr(botmod, "scan", fake_scan)
+    bot, client, exchange, journal, clock = setup
+    lengths = []
+    for _ in range(3):
+        bot.set_markets([replace(market(), event_id="e1")])
+        bot._pause_log.clear()
+        for i in range(181):
+            bot._note_pause(CID, clock.t + i * 10, "price moving", market())
+        clock.t += 1800
+        run(bot.select_markets())
+        lengths.append(round((bot._stuck_until[CID] - clock.t) / 60))
+        assert bot._stuck_events["e1"] == bot._stuck_until[CID]
+        clock.t += 60
+    assert lengths == [60, 120, 240]
+
+
+def test_own_orders_in_the_book_do_not_drag_the_mid(setup):
+    """Alone in a wide book, our quotes are the top of book. With an inventory skew the
+    quotes moved, the mid followed them, and the quotes walked a tick every pass."""
+    bot, client, exchange, journal, clock = setup
+    client.books[YES] = book(bids=(("0.40", 100),), asks=(("0.60", 100),))
+    run(bot.step())
+    exchange._tokens = {YES: D(20)}  # long one clip: skew one tick down
+    asks = []
+    for _ in range(5):
+        clock.t += 10
+        run(bot.step())
+        asks.append(min(o.price for o in run(exchange.open_orders()) if o.side == "SELL"))
+    assert asks == [D("0.51")] * 5
+    assert not journal.rows("SELECT kind FROM events WHERE kind = 'pause'")
+
+
+def test_guard_reads_a_feed_that_shows_our_own_orders(setup):
+    bot, client, exchange, journal, clock = setup
+    client.books[YES] = book(bids=(("0.40", 100),), asks=(("0.60", 100),))
+    run(bot.step())  # alone: our 0.48 / 0.52 are the live top of book
+    run(bot.on_tick(YES, D("0.48"), D("0.52")))  # the feed shows our own quotes
+    assert run(exchange.open_orders())
+    run(bot.on_tick(YES, D("0.40"), D("0.52")))  # between cancelling and replacing our bid
+    assert run(exchange.open_orders())
+    run(bot.on_tick(YES, D("0.48"), D("0.49")))  # someone offers inside our ask
+    assert run(exchange.open_orders()) == []
+
+
+def test_a_late_reported_fill_keeps_its_trade_time_and_the_mid_back_then(tmp_path):
+    """Run K: the trade feed reported a print 5 min late; the fill was stamped with the
+    mid of 5 min later (0.45 against a 0.32 sell), which faked a -$2.60 markout."""
+    from pmm.fills import Print
+
+    settings = Settings()
+    settings.quoting.band_fraction = 0.5
+    settings.risk.stop_file = str(tmp_path / "STOP")
+    client = FakeClient({YES: book()})
+    clock = Clock()
+    exchange = PaperExchange(client, D(110), clock=clock)
+    journal = Journal(":memory:")
+    bot = Bot(settings, exchange, client, journal, clock=clock)
+    bot.set_markets([market()])
+    start = clock.t
+    run(bot.step())  # bid 0.48 rests with the mid at 0.50
+    client.books[YES] = book(bids=(("0.50", 100),), asks=(("0.52", 100),))  # mid 0.51, nothing crossed
+    for _ in range(3):
+        clock.t += 10
+        run(bot.step())  # requoted around 0.51: the 0.48 bid is cancelled
+    exchange.apply_prints(market(), [Print(ts=start + 5, yes_price=0.48, direction=-1, size=20.0)])
+    clock.t += 10
+    run(bot.step())
+    assert journal.rows("SELECT ts, price, mid FROM fills") == [(start + 5, 0.48, 0.50)]
+
+
+def test_a_price_through_our_quote_fills_before_the_guard_pulls(setup):
+    """Run L: a bid at 0.25 appeared over our 0.247 ask. Live, that is a fill at once;
+    paper let the guard cancel the order first."""
+    bot, client, exchange, journal, clock = setup
+    run(bot.step())  # quotes 0.48 / 0.52 around 0.50
+    run(bot.on_tick(YES, D("0.53"), D("0.55")))  # someone bids through our 0.52 ask
+    assert run(exchange.open_orders()) == []  # the guard still pulls the rest
+    clock.t += 10
+    run(bot.step())
+    assert journal.rows("SELECT outcome, side, price FROM fills") == [("NO", "BUY", 0.48)]
+
+
+def test_an_empty_book_has_no_price_to_quote_around(setup):
+    """Run M: a brand-new market at 0.01 / 0.99 read as a 0.50 mid; we bid 0.47 and were
+    filled when real traders arrived at 0.21 / 0.27."""
+    bot, client, exchange, journal, clock = setup
+    client.books[YES] = book(bids=(("0.01", 226),), asks=(("0.99", 226),))
+    run(bot.step())
+    assert run(exchange.open_orders()) == []
+    assert ("pause",) in journal.rows("SELECT kind FROM events")
+
+
+def test_a_flash_in_the_book_holds_quotes_for_one_pass_only(setup):
+    bot, client, exchange, journal, clock = setup
+    run(bot.step())  # quotes around 0.50
+    client.books[YES] = book(bids=(("0.49", 100),), asks=(("0.58", 100),))  # an ask flashes: mid 0.535
+    clock.t += 10
+    run(bot.step())
+    assert run(exchange.open_orders()) == []  # held back while it's unconfirmed
+    client.books[YES] = book()  # gone again
+    clock.t += 10
+    run(bot.step())
+    assert len(run(exchange.open_orders())) == 2  # quoting again after one pass, no 10-min pause
+    assert not bot.risk.cooling_down(CID, clock.t)
+
+
+def test_a_late_fill_after_leaving_a_market_is_valued_and_sold(tmp_path):
+    """Run N: a fill reported after the bot had left MetaMask counted as $0 and the daily
+    loss limit halted the bot on a loss that did not exist."""
+    from pmm.fills import Print
+
+    settings = Settings()
+    settings.quoting.band_fraction = 0.5
+    settings.risk.stop_file = str(tmp_path / "STOP")
+    client = FakeClient({YES: book()})
+    clock = Clock()
+    exchange = PaperExchange(client, D(110), clock=clock)
+    journal = Journal(":memory:")
+    bot = Bot(settings, exchange, client, journal, clock=clock)
+    bot.set_markets([market()])
+    start = clock.t
+    run(bot.step())  # bid 0.48 rests
+    bot.set_markets([])
+    clock.t += 10
+    run(bot.step())  # flat: the market is left, its orders cancelled
+    assert CID not in bot.exiting and CID not in bot.markets
+    exchange.apply_prints(market(), [Print(ts=start + 5, yes_price=0.48, direction=-1, size=20.0)])
+    clock.t += 10
+    run(bot.step())
+    assert not bot.halted
+    assert CID in bot.exiting  # tracked again, to be sold
+    cash, inventory = journal.rows("SELECT cash, inventory FROM equity ORDER BY ts DESC LIMIT 1")[0]
+    assert inventory == pytest.approx(10.0)  # 20 YES at the 0.50 mid, not $0
+    assert any(o.side == "SELL" for o in run(exchange.open_orders()))
+
+
+def test_alone_in_the_band_quotes_at_the_far_edge(setup):
+    bot, client, exchange, journal, clock = setup
+    bot.s.quoting.alone_band_fraction = 0.9
+    client.books[YES] = book(bids=(("0.40", 100),), asks=(("0.60", 100),))  # nobody in the band
+    run(bot.step())
+    prices = sorted((o.asset_id, o.price) for o in run(exchange.open_orders()))
+    # 0.9 x 4c from 0.50 rounds to 0.46: on the band edge, scoring nothing; 0.47 is the
+    # farthest price that still scores (the normal distance would be 0.48)
+    assert prices == [(YES, D("0.47")), (NO, D("0.47"))]
+
+
+def test_with_competition_the_normal_distance_stays(setup):
+    bot, client, exchange, journal, clock = setup
+    bot.s.quoting.alone_band_fraction = 0.9
+    run(bot.step())  # others at 0.49 / 0.51 with 100 shares each
+    prices = sorted((o.asset_id, o.price) for o in run(exchange.open_orders()))
+    assert prices == [(YES, D("0.48")), (NO, D("0.48"))]
+
+
+def test_a_fill_burns_the_market_when_configured(setup):
+    from dataclasses import replace
+
+    bot, client, exchange, journal, clock = setup
+    bot.s.risk.burn_after_fill_hours = 24
+    bot.set_markets([replace(market(), event_id="e1")])
+    run(bot.step())
+    client.books[YES] = book(bids=(("0.47", 100),), asks=(("0.48", 100),))  # sells through our 0.48 bid
+    clock.t += 10
+    run(bot.step())
+    assert journal.rows("SELECT side FROM fills") == [("BUY",)]
+    assert CID in bot.exiting and CID not in bot.markets
+    assert bot._stuck_until[CID] == pytest.approx(clock.t + 24 * 3600, abs=60)
+    assert "e1" in bot._stuck_events
+    orders = run(exchange.open_orders())
+    assert orders and all(o.side == "SELL" for o in orders)  # only unwinding
+
+
+def test_quiet_hours_pull_quotes_without_counting_as_stuck(setup, tmp_path):
+    from datetime import UTC, datetime
+
+    bot, client, exchange, journal, clock = setup
+    bot.s.risk.quiet_hours_utc = [[15, 18]]
+    bot.now = lambda: datetime(2026, 11, 3, 14, 59, tzinfo=UTC)
+    run(bot.step())
+    assert len(run(exchange.open_orders())) == 2
+    bot.now = lambda: datetime(2026, 11, 3, 15, 0, tzinfo=UTC)
+    for _ in range(200):  # over half an hour of quiet passes
+        clock.t += 10
+        run(bot.step())
+    assert run(exchange.open_orders()) == []
+    assert bot.paused_seconds(CID) == 0  # the stuck rule doesn't see it
+    bot.now = lambda: datetime(2026, 11, 3, 18, 0, tzinfo=UTC)
+    clock.t += 10
+    run(bot.step())
+    assert len(run(exchange.open_orders())) == 2
+
+
+def test_a_paused_market_keeps_selling_held_shares_at_the_cheapest_other_price(setup):
+    bot, client, exchange, journal, clock = setup
+    run(bot.step())
+    exchange._tokens = {NO: D(20)}  # holding 20 NO, as run small30mid did
+    bot.risk.start_cooldown(CID, clock.t)
+    clock.t += 10
+    run(bot.step())
+    orders = [(o.asset_id, o.side, o.price, o.size) for o in run(exchange.open_orders())]
+    assert orders == [(NO, "SELL", D("0.51"), D(20))]  # others bid YES 0.49 -> NO offered at 0.51
+    assert journal.rows("SELECT COUNT(*) FROM events WHERE kind = 'pull'")[0][0] == 1
+    clock.t += 10
+    run(bot.step())  # still paused: the same sell stays, no new pull
+    assert [(o.side, o.price) for o in run(exchange.open_orders())] == [("SELL", D("0.51"))]
+    assert journal.rows("SELECT COUNT(*) FROM events WHERE kind = 'pull'")[0][0] == 1
+    bot.s.risk.exit_during_pause = False
+    clock.t += 10
+    run(bot.step())
+    assert run(exchange.open_orders()) == []  # the old behaviour: everything pulled
+
+
+def test_rescans_get_what_a_market_paid_while_quoted(setup, monkeypatch):
+    import pmm.bot as botmod
+
+    bot, client, exchange, journal, clock = setup
+    for _ in range(31):  # five minutes of two-sided quoting
+        run(bot.step())
+        clock.t += 10
+    paid = bot.realized_daily(clock.t)
+    snaps = [e for (e,) in journal.rows("SELECT est_daily FROM snapshots")]
+    assert paid[CID] == pytest.approx(sum(snaps) / len(snaps))
+    seen = {}
+
+    async def fake_scan(*args, **kwargs):
+        seen.update(kwargs)
+        return [], []
+
+    monkeypatch.setattr(botmod, "scan", fake_scan)
+    run(bot.select_markets())
+    assert seen["realized"] == paid
+    assert bot.realized_daily(clock.t + 4 * 3600) == {}  # older than realized_hours: forgotten
+
+
+def test_a_thin_book_flicker_does_not_mark_held_shares_down(setup):
+    bot, client, exchange, journal, clock = setup
+    run(bot.step())
+    exchange._tokens = {NO: D(20)}  # 20 NO, worth about 0.51 at a 0.49 / 0.51 book
+    clock.t += 10
+    run(bot.step())
+    held = journal.rows("SELECT inventory FROM equity ORDER BY ts DESC LIMIT 1")[0][0]
+    assert held == pytest.approx(10.0)
+    # the 0.51 ask leaves; the next seller is at 0.93 (the size-adjusted mid reads 0.71)
+    from dataclasses import replace
+
+    # and the book's market-wide last trade is a NO print (2026-11-08 22:21): ignore it
+    client.books[YES] = replace(book(bids=(("0.49", 100),), asks=(("0.93", 100),)), last_trade=D("0.76"))
+    clock.t += 10
+    run(bot.step())
+    held = journal.rows("SELECT inventory FROM equity ORDER BY ts DESC LIMIT 1")[0][0]
+    assert held == pytest.approx(10.0)  # still the last tight-book price, 0.50
+    clock.t += 7200  # hours later, still wide around the old price: still 0.50
+    run(bot.step())
+    held = journal.rows("SELECT inventory FROM equity ORDER BY ts DESC LIMIT 1")[0][0]
+    assert held == pytest.approx(10.0)
+    # someone now bids 0.70 for YES: the price has moved past 0.50, NO is worth at most 0.30
+    client.books[YES] = book(bids=(("0.70", 100),), asks=(("0.93", 100),))
+    clock.t += 10
+    run(bot.step())
+    held = journal.rows("SELECT inventory FROM equity ORDER BY ts DESC LIMIT 1")[0][0]
+    assert held == pytest.approx(6.0)

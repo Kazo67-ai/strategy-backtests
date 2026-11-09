@@ -292,6 +292,52 @@ async def cmd_sim(settings: Settings, args: argparse.Namespace) -> int:
     return 0
 
 
+async def cmd_latency(settings: Settings, args: argparse.Namespace) -> int:
+    import time
+
+    from eth_account import Account
+    from polymarket import AsyncPublicClient, AsyncSecureClient
+
+    from pmm import latency
+
+    try:
+        blocked = bool(geoblock().get("blocked"))
+    except Exception:
+        blocked = True
+    print(
+        f"location: {'BLOCKED for trading here: orders will not be posted' if blocked else 'trading allowed'}"
+    )
+    key = Account.create().key.hex() if args.throwaway else settings.secrets.private_key
+    if args.throwaway:
+        print("using a throwaway empty wallet (random key, discarded afterwards)")
+    elif key:
+        print("using your configured wallet: heartbeat skipped; don't run this while the bot runs")
+    else:
+        print("no key: public calls only (add --throwaway to test login and order posting)")
+    async with AsyncPublicClient() as public:
+        secure = None
+        timings = []
+        if key:
+            login = latency.Timing("login (derive API key)")
+            start = time.perf_counter()
+            wallet = Account.from_key(key).address if args.throwaway else settings.secrets.wallet
+            try:
+                secure = await AsyncSecureClient.create(private_key=key, wallet=wallet)
+            except Exception as error:
+                login.note = f"{type(error).__name__}: {str(error)[:70]}"
+            login.ms.append((time.perf_counter() - start) * 1000)
+            timings.append(login)
+        try:
+            timings += await latency.run_latency(
+                public, secure, blocked, tries=args.tries, heartbeat=args.throwaway
+            )
+        finally:
+            if secure is not None:
+                await secure.close()
+    print(latency.render(timings))
+    return 0
+
+
 COMMANDS = {
     "check": (cmd_check, "check location, wallet, balance and approvals"),
     "scan": (cmd_scan, "rank reward markets for your bankroll"),
@@ -302,6 +348,7 @@ COMMANDS = {
     "setup-approvals": (cmd_setup_approvals, "one-time token approvals for trading"),
     "cancel-all": (cmd_cancel_all, "cancel every open order"),
     "merge": (cmd_merge, "turn YES+NO pairs back into cash"),
+    "latency": (cmd_latency, "time every API step; --throwaway posts a must-fail order from an empty wallet"),
 }
 
 
@@ -320,6 +367,9 @@ def main(argv: list[str] | None = None) -> int:
         if name == "report":
             p.add_argument("--journal", help="journal file (default from config)")
             p.add_argument("--paper", action="store_true", help="read the paper-trading journal")
+        if name == "latency":
+            p.add_argument("--throwaway", action="store_true", help="random empty wallet, no keys needed")
+            p.add_argument("--tries", type=int, default=5)
         if name == "sim":
             p.add_argument("slug", help="market slug from the polymarket.com URL")
             p.add_argument("--days", type=float, default=14)

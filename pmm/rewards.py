@@ -27,10 +27,11 @@ Everything here is an estimate built from the public book. Use the account's
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Iterable
 from decimal import Decimal
 
-from pmm.models import ONE, Book, MarketInfo, Order
+from pmm.models import ONE, Book, Level, MarketInfo, Order
 
 SCALING_C = 3.0
 SINGLE_SIDED_LOW = 0.10
@@ -55,6 +56,23 @@ def q_min(q_one: float, q_two: float, mid: float, c: float = SCALING_C) -> float
     if SINGLE_SIDED_LOW <= mid <= SINGLE_SIDED_HIGH:
         return max(min(q_one, q_two), max(q_one, q_two) / c)
     return min(q_one, q_two)
+
+
+DISPLAY_SPREAD = Decimal("0.10")
+
+
+def touch_mid(book: Book | None) -> Decimal | None:
+    """Polymarket's displayed price while it is the touch midpoint (spread at most 10c), else None.
+
+    Above 10c Polymarket shows the last trade, but the book's ``last_trade_price`` is the
+    market's last trade on either token: on 2026-11-08 22:21 the YES book of "Japan Q3 GDP
+    0.8-1.6%" reported 0.760, a NO trade, while YES stood near 0.21. Read as YES, it valued
+    15 NO bought at 0.768 at 0.24 and halted five runs on the daily loss limit.
+    """
+    if book is not None and book.best_bid is not None and book.best_ask is not None:
+        if book.best_ask - book.best_bid <= DISPLAY_SPREAD:
+            return (book.best_bid + book.best_ask) / 2
+    return None
 
 
 def adjusted_mid(book: Book, min_size: Decimal) -> Decimal | None:
@@ -105,32 +123,77 @@ def side_scores(
     return q_one, q_two
 
 
+def _own_sizes(
+    market: MarketInfo, orders: Iterable[Order]
+) -> tuple[dict[Decimal, Decimal], dict[Decimal, Decimal]]:
+    """Our orders in YES-book terms: (bid sizes by price, ask sizes by price)."""
+    bids: dict[Decimal, Decimal] = {}
+    asks: dict[Decimal, Decimal] = {}
+    for order in orders:
+        if order.asset_id not in (market.yes_asset, market.no_asset):
+            continue
+        book_side, yes_price = _as_yes_terms(order.side, order.asset_id == market.yes_asset, order.price)
+        target = bids if book_side == "bid" else asks
+        target[yes_price] = target.get(yes_price, Decimal(0)) + order.size
+    return bids, asks
+
+
+def strip_orders(book: Book, market: MarketInfo, orders: Iterable[Order]) -> Book:
+    """The book without our own resting orders: what everyone else is quoting.
+
+    Live books contain our orders. Where we are the only maker they are the top of book,
+    so a mid taken from the raw book follows our own quotes: a one-tick inventory skew
+    would move the mid a tick, the next pass would skew from there, and the quotes would
+    walk away from fair value pass after pass.
+    """
+    bids, asks = _own_sizes(market, orders)
+    if not bids and not asks:
+        return book
+
+    def strip(levels: tuple[Level, ...], own: dict[Decimal, Decimal]) -> tuple[Level, ...]:
+        kept = []
+        for level in levels:
+            size = level.size - own.get(level.price, Decimal(0))
+            if size > 0:
+                kept.append(Level(level.price, size))
+        return tuple(kept)
+
+    return dataclasses.replace(book, bids=strip(book.bids, bids), asks=strip(book.asks, asks))
+
+
+def overlay_orders(book: Book, market: MarketInfo, orders: Iterable[Order]) -> Book:
+    """The book with our orders added, as a live book would show them (paper trading)."""
+    bids, asks = _own_sizes(market, orders)
+    if not bids and not asks:
+        return book
+
+    def add(levels: tuple[Level, ...], own: dict[Decimal, Decimal], descending: bool) -> tuple[Level, ...]:
+        sizes = {level.price: level.size for level in levels}
+        for price, size in own.items():
+            sizes[price] = sizes.get(price, Decimal(0)) + size
+        return tuple(Level(p, q) for p, q in sorted(sizes.items(), reverse=descending))
+
+    return dataclasses.replace(book, bids=add(book.bids, bids, True), asks=add(book.asks, asks, False))
+
+
 def competitor_scores(
     book: Book, market: MarketInfo, mid: Decimal, mine: Iterable[Order] = ()
 ) -> tuple[float, float]:
     """Upper-bound estimate of everyone else's (Q_one, Q_two) from the YES book.
 
     Levels aggregate orders, so a level smaller than the min size cannot hold a scoring
-    order and is skipped, and a larger level is counted in full. Our own resting orders
-    are subtracted first.
+    order and is skipped, and a larger level is counted in full. ``mine`` are orders
+    still in ``book`` that must be subtracted first; pass nothing for a stripped book.
     """
-    own_bids: dict[Decimal, Decimal] = {}
-    own_asks: dict[Decimal, Decimal] = {}
-    for order in mine:
-        book_side, yes_price = _as_yes_terms(order.side, order.asset_id == market.yes_asset, order.price)
-        target = own_bids if book_side == "bid" else own_asks
-        target[yes_price] = target.get(yes_price, Decimal(0)) + order.size
-
+    others = strip_orders(book, market, mine)
     v = float(market.reward_max_spread)
     q_one = q_two = 0.0
-    for level in book.bids:
-        size = level.size - own_bids.get(level.price, Decimal(0))
-        if size >= market.reward_min_size:
-            q_one += order_score(v, float(mid - level.price), float(size))
-    for level in book.asks:
-        size = level.size - own_asks.get(level.price, Decimal(0))
-        if size >= market.reward_min_size:
-            q_two += order_score(v, float(level.price - mid), float(size))
+    for level in others.bids:
+        if level.size >= market.reward_min_size:
+            q_one += order_score(v, float(mid - level.price), float(level.size))
+    for level in others.asks:
+        if level.size >= market.reward_min_size:
+            q_two += order_score(v, float(level.price - mid), float(level.size))
     return q_one, q_two
 
 

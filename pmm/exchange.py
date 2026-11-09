@@ -18,6 +18,7 @@ from typing import Any, Protocol
 from pmm.config import Secrets
 from pmm.fills import Print, print_from_trade, reaches, yes_terms
 from pmm.models import ONE, ZERO, Book, DesiredOrder, Inventory, Level, MarketInfo, Order
+from pmm.rewards import overlay_orders
 
 log = logging.getLogger(__name__)
 BASE_UNITS = Decimal(10) ** 6  # pUSD and outcome tokens have 6 decimals
@@ -72,6 +73,8 @@ class LiveExchange:
         self.client = client
         self._heartbeat_id = ""
         self._merges_disabled = False
+        self._since = time.time()
+        self._seen_trades: set[str] = set()
 
     @classmethod
     async def connect(cls, secrets: Secrets) -> LiveExchange:
@@ -200,6 +203,16 @@ class LiveExchange:
                     markets.append(info)
         return markets
 
+    async def drain_fills(self) -> list[tuple[str, str, Decimal, Decimal, float]]:
+        """Our maker fills since the last call: (asset id, side, price, shares, ts).
+
+        Read from the account's trade history, so a fill is priced at the order that really
+        filled, also when it settles after a requote.
+        """
+        page = await self.client.list_account_trades().first_page()
+        wallet = str(self.client.wallet).lower()
+        return parse_maker_fills(page.items, wallet, self._since, self._seen_trades)
+
     async def earnings(self, date: str) -> dict[str, Decimal]:
         """Liquidity rewards paid for one UTC day (YYYY-MM-DD), per market."""
         totals: dict[str, Decimal] = {}
@@ -210,6 +223,24 @@ class LiveExchange:
 
     async def close(self) -> None:
         await self.client.close()
+
+
+def parse_maker_fills(
+    trades: Any, wallet: str, since: float, seen: set[str]
+) -> list[tuple[str, str, Decimal, Decimal, float]]:
+    """Our side of each new trade: the maker orders that belong to ``wallet``."""
+    fills = []
+    for trade in trades:
+        ts = trade.matched_at.timestamp()
+        if trade.id in seen or ts < since:
+            continue
+        seen.add(trade.id)
+        for maker in trade.maker_orders:
+            if str(maker.maker_address).lower() == wallet:
+                fills.append(
+                    (str(maker.asset_id), maker.side, Decimal(maker.price), Decimal(maker.matched_amount), ts)
+                )
+    return fills
 
 
 class PaperExchange:
@@ -235,6 +266,7 @@ class PaperExchange:
         self.print_fills = 0
         self.cross_fills = 0
         self.max_print_lag = 0.0
+        self._fill_log: list[tuple[str, str, Decimal, Decimal, float]] = []
 
     def register(self, market: MarketInfo) -> None:
         self._markets[market.yes_asset] = market
@@ -245,7 +277,16 @@ class PaperExchange:
         books = await fetch_books(self.client, asset_ids)
         await self.poll_prints()
         self.apply_books(books)
-        return books
+        return {asset: self._with_own_orders(asset, book) for asset, book in books.items()}
+
+    def _with_own_orders(self, asset: str, book: Book) -> Book:
+        """Show our paper orders in the book, as a live book would, so the bot's own-order
+        handling runs in paper too."""
+        market = self._markets.get(asset)
+        if market is None:
+            return book
+        mine = [o for o in self._orders.values() if o.asset_id in (market.yes_asset, market.no_asset)]
+        return overlay_orders(book, market, mine)
 
     async def poll_prints(self) -> None:
         """Fetch the newest real taker trades of every registered market and fill against them."""
@@ -303,7 +344,11 @@ class PaperExchange:
                 if left <= 0:
                     break
                 size = min(left, order.size)
-                self._fill(order, size, alive)
+                if not alive:  # a late print on a cancelled order: its cash/shares may be reused
+                    size = min(size, self._free_for(order))
+                    if size <= 0:
+                        continue
+                self._fill(order, size, alive, ts=p.ts)
                 self.print_fills += 1
                 left -= size
 
@@ -319,6 +364,26 @@ class PaperExchange:
                 self._fill(order, order.size, True)
                 self.cross_fills += 1
 
+    def cross_top(self, market: MarketInfo, best_bid: Decimal, best_ask: Decimal) -> None:
+        """Fill orders a live top of book trades through, before the guard may pull them.
+
+        Live, an order priced through ours is matched against ours at once: a bid at 0.25
+        against our 0.247 ask is a fill, not a price move to run from (run L).
+        """
+        book = self._books.get(market.yes_asset)
+        if book is None:
+            return
+        top = Book(
+            bids=(Level(best_bid, Decimal(1)),),
+            asks=(Level(best_ask, Decimal(1)),),
+            tick=book.tick,
+            min_order_size=book.min_order_size,
+        )
+        for order in list(self._orders.values()):
+            if order.asset_id in (market.yes_asset, market.no_asset) and self._crossed(order, market, top):
+                self._fill(order, order.size, True)
+                self.cross_fills += 1
+
     @staticmethod
     def _crossed(order: Order, market: MarketInfo, book: Book) -> bool:
         is_yes = order.asset_id == market.yes_asset
@@ -328,7 +393,24 @@ class PaperExchange:
             return book.best_ask is not None and book.best_ask <= yes_price
         return book.best_bid is not None and book.best_bid >= yes_price
 
-    def _fill(self, order: Order, size: Decimal, alive: bool) -> None:
+    def _free_for(self, order: Order) -> Decimal:
+        """Shares a cancelled order could still fill without overdrawing cash or tokens."""
+        if order.side == "BUY":
+            free_cash = self._cash - self._locked_cash()
+            return max(ZERO, free_cash / order.price) if order.price > 0 else ZERO
+        return max(ZERO, self._tokens.get(order.asset_id, ZERO) - self._locked_tokens(order.asset_id))
+
+    async def drain_fills(self) -> list[tuple[str, str, Decimal, Decimal, float]]:
+        """Fills since the last call: (asset id, side, price, shares, ts), exact."""
+        fills, self._fill_log = self._fill_log, []
+        return fills
+
+    def _fill(self, order: Order, size: Decimal, alive: bool, ts: float | None = None) -> None:
+        """``ts`` is when the trade happened: the print's time, which can be minutes before
+        the trade feed reports it."""
+        self._fill_log.append(
+            (order.asset_id, order.side, order.price, size, self.clock() if ts is None else ts)
+        )
         held = self._tokens.get(order.asset_id, ZERO)
         if order.side == "BUY":
             self._cash -= order.price * size

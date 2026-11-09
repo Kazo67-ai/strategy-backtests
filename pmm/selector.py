@@ -20,7 +20,7 @@ from typing import Any
 
 from pmm.config import Settings
 from pmm.exchange import fetch_books
-from pmm.models import Book, Inventory, MarketInfo
+from pmm.models import Book, Inventory, MarketInfo, Order
 from pmm.quoting import build_quotes, quote_size
 from pmm.rewards import (
     MAX_PLANNING_SHARE,
@@ -29,6 +29,7 @@ from pmm.rewards import (
     estimated_share,
     max_spread_to_price,
     side_scores,
+    strip_orders,
 )
 
 log = logging.getLogger(__name__)
@@ -102,6 +103,7 @@ def market_from_reward(reward_market: Any, now: datetime) -> MarketInfo | None:
         one_day_change=Decimal(reward_market.one_day_price_change),
         volume_24h=Decimal(reward_market.volume_24hr),
         pool_age_hours=pool_age,
+        event_id=str(getattr(reward_market, "event_id", "") or "") or None,
     )
 
 
@@ -186,6 +188,17 @@ def prefilter(market: MarketInfo, yes_price: Decimal | None, settings: Settings,
     return reasons
 
 
+def no_price(book: Book, max_spread: float) -> bool:
+    """Never traded, and the others' book too wide to say where the price is.
+
+    Wide books in markets that have traded (no makers yet, often at night) still have a
+    price; a brand-new market at 0.01 / 0.99 does not, and any quote there is a guess.
+    """
+    if book.best_bid is None or book.best_ask is None:
+        return book.last_trade is None
+    return book.last_trade is None and book.best_ask - book.best_bid > Decimal(str(max_spread))
+
+
 def evaluate(market: MarketInfo, book: Book, settings: Settings, deployable: Decimal) -> Candidate:
     """Price one market for our quote size at the configured band position."""
     market = dataclasses.replace(market, tick=book.tick, min_order_size=book.min_order_size)
@@ -217,10 +230,26 @@ def evaluate(market: MarketInfo, book: Book, settings: Settings, deployable: Dec
     # A new pool's book is wide because nobody has arrived yet; that is the opportunity.
     if not market.snipe and width > Decimal(str(settings.selection.max_book_width)):
         candidate.reasons.append(f"book {width:.1f}x wider than the reward band")
+    # ...but a market with no price at all (never traded, book at 0.01 / 0.99) is a guess, not
+    # an opportunity: run M bid 0.47 there and was filled when traders arrived at 0.21 / 0.27.
+    wide = settings.selection.max_others_spread
+    if wide > 0 and (
+        book.best_bid is None or book.best_ask is None or book.best_ask - book.best_bid > Decimal(str(wide))
+    ):
+        candidate.reasons.append(f"others' book too wide to price ({book.best_bid} / {book.best_ask})")
+    if no_price(book, settings.risk.max_touch_spread):
+        candidate.reasons.append(f"no price to quote around ({book.best_bid} / {book.best_ask})")
     if candidate.capital > deployable:
         candidate.reasons.append(
             f"needs ${candidate.capital:.0f} for {quote_size(market, params)}-share quotes"
         )
+    sel = settings.selection
+    if candidate.share > sel.max_share:
+        candidate.reasons.append(f"uncontested (our share {candidate.share:.0%})")
+    if candidate.share < sel.min_share:
+        candidate.reasons.append(f"contested (our share {candidate.share:.0%})")
+    if float(market.volume_24h) < sel.min_volume_24h:
+        candidate.reasons.append(f"thin trading (${float(market.volume_24h):,.0f} in 24 h)")
     if candidate.expected_daily < settings.selection.min_expected_daily_reward:
         candidate.reasons.append(
             f"~${candidate.expected_daily:.2f}/day < ${settings.selection.min_expected_daily_reward:.2f}"
@@ -247,16 +276,26 @@ def choose(
         held = c.market.condition_id in incumbents and c.daily_return > 0
         return c.daily_return * (bonus if held else 1)
 
+    # New pools get a reserved slot only when there are slots to spare: with one market (the
+    # 40 EUR config) the reserve took the only slot for a $0.33/day pool, the set fell below
+    # the $1 payout minimum and nothing was quoted, while a $23.60/day market passed (2026-11-05).
+    reserve = settings.capital.max_markets > settings.selection.snipe_max_markets
     ranked = sorted(
         (c for c in candidates if c.eligible or c.market.condition_id in pinned),
-        key=lambda c: (c.market.condition_id not in pinned, not c.market.snipe, -score(c)),
+        key=lambda c: (c.market.condition_id not in pinned, not (reserve and c.market.snipe), -score(c)),
     )
     chosen: list[Candidate] = []
     remaining = deployable
     snipes = 0
+    per_event: dict[str, int] = {}
     for candidate in ranked:
         if len(chosen) >= settings.capital.max_markets:
             break
+        # One news item moves every market of an event: run N/O held MetaMask "by March"
+        # and "by June" and one announcement hit both (-$6.80 in each run).
+        event = candidate.market.event_id
+        if event is not None and per_event.get(event, 0) >= settings.selection.max_markets_per_event:
+            continue
         if candidate.market.snipe:
             if snipes >= settings.selection.snipe_max_markets:
                 continue
@@ -264,6 +303,8 @@ def choose(
         if candidate.capital <= remaining:
             chosen.append(candidate)
             remaining -= candidate.capital
+            if event is not None:
+                per_event[event] = per_event.get(event, 0) + 1
     # The $1 minimum payout applies to the day's total across markets: a set that earns
     # less is paid nothing, so quoting it would only carry risk.
     total = sum(c.expected_daily for c in chosen)
@@ -271,6 +312,51 @@ def choose(
         log.info("chosen markets earn ~$%.2f/day in total, below the $1 payout minimum", total)
         return []
     return chosen
+
+
+async def tagged_condition_ids(client: Any, settings: Settings) -> frozenset[str]:
+    """Condition ids of reward markets carrying an excluded tag (e.g. sports).
+
+    Mirrors the main scan: the largest pools by rate plus the newest ones.
+    """
+    sel = settings.selection
+    if not sel.exclude_tag_slugs:
+        return frozenset()
+    ids: set[str] = set()
+    listings = [
+        ("rate_per_day", sel.scan_limit),
+        ("created_at", sel.snipe_scan),
+        ("start_date", sel.snipe_scan),
+    ]
+    for order_by, limit in listings:
+        seen = 0
+        listing = client.list_reward_markets(
+            tag_slugs=list(sel.exclude_tag_slugs), order_by=order_by, sort_direction="DESC", page_size=500
+        )
+        async for reward_market in listing.iter_items():
+            ids.add(str(reward_market.condition_id))
+            seen += 1
+            if seen >= limit:
+                break
+    return frozenset(ids)
+
+
+def apply_quote_share(candidates: list[Candidate], settings: Settings, quote_share: dict[str, float]) -> None:
+    """Scale expected reward by the share of time the market actually quotes.
+
+    A market paused most of the time earns little whatever its pool. Use the bot's own
+    history where it has some; otherwise apply the prior to uncontested markets, which on
+    real night books spent most of their time paused (thin, jumpy books).
+    """
+    prior = settings.selection.uncontested_quote_share
+    for c in candidates:
+        if c.mid is None:
+            continue
+        share = quote_share.get(c.market.condition_id)
+        if share is None and c.share >= MAX_PLANNING_SHARE - 1e-9:
+            share = prior
+        if share is not None:
+            c.expected_daily *= share
 
 
 class RewardSmoother:
@@ -297,6 +383,12 @@ async def scan(
     now: datetime | None = None,
     smoother: RewardSmoother | None = None,
     incumbents: frozenset[str] = frozenset(),
+    exclude: frozenset[str] = frozenset(),
+    exclude_events: frozenset[str] = frozenset(),
+    quote_share: dict[str, float] | None = None,
+    excluded_tagged: frozenset[str] | None = None,
+    own_orders: list[Order] | None = None,
+    realized: dict[str, float] | None = None,
 ) -> tuple[list[Candidate], list[Candidate]]:
     """Return (chosen, every evaluated candidate) using live public data."""
     now = now or datetime.now(UTC)
@@ -327,8 +419,14 @@ async def scan(
             yes_price = next(
                 (t.price for t in reward_market.tokens if str(t.asset_id) == market.yes_asset), None
             )
-            pre.append((market, prefilter(market, yes_price, settings, now)))
+            reasons = prefilter(market, yes_price, settings, now)
+            if market.condition_id in tagged:
+                reasons.append(f"tagged {'/'.join(sel.exclude_tag_slugs)}")
+            pre.append((market, reasons))
 
+    tagged = excluded_tagged
+    if tagged is None:
+        tagged = await tagged_condition_ids(client, settings)
     await collect(paginator, sel.scan_limit)
     if sel.snipe_enabled:
         # Small new pools sort far below the largest ones; look at the newest directly.
@@ -352,8 +450,16 @@ async def scan(
     # New pools get their own small share of the priced books, so they can't crowd out
     # the established markets.
     snipes = [m for m in passing if m.snipe][:SNIPE_BOOK_LIMIT]
-    shortlist = snipes + [m for m in passing if not m.snipe][: sel.book_limit]
+    # Markets we quote are always priced: run J dropped one unpriced because it ranked
+    # just past the book limit, so the switch margin never got to protect it.
+    held = [m for m in passing if m.condition_id in incumbents and m not in snipes]
+    others = [m for m in passing if not m.snipe and m.condition_id not in incumbents]
+    shortlist = snipes + held + others[: sel.book_limit]
     books = await fetch_books(client, [m.yes_asset for m in shortlist]) if shortlist else {}
+    if own_orders:  # live books show our orders; don't count ourselves as competition
+        for m in shortlist:
+            if m.yes_asset in books:
+                books[m.yes_asset] = strip_orders(books[m.yes_asset], m, own_orders)
 
     evaluated: list[Candidate] = [Candidate(m, reasons=r) for m, r in pre if r]
     for market in shortlist:
@@ -362,6 +468,16 @@ async def scan(
             evaluated.append(Candidate(market, reasons=["no order book"]))
             continue
         evaluated.append(evaluate(market, book, settings, deployable))
+    # Exclusions first, so excluded markets don't use up the trade-replay budget.
+    for c in evaluated:
+        if c.market.condition_id in exclude:
+            c.reasons.append("paused most of the recent window (stuck)")
+        elif (
+            c.market.event_id is not None
+            and c.market.event_id in exclude_events
+            and c.market.condition_id not in incumbents  # a calm sibling we quote stays
+        ):
+            c.reasons.append("same event as a stuck market")
     try:
         # Measured separately so the few-trade new pools don't use up the replay budget.
         eligible = [c for c in evaluated if c.eligible]
@@ -369,8 +485,19 @@ async def scan(
         await measure_costs(client, [c for c in eligible if c.market.snipe], settings)
     except Exception as error:  # selection still works on reward estimates alone
         log.warning("trade-tape cost measurement failed: %s", error)
+    # Candidates the replay didn't reach are unmeasured, not free: charge them the prior so
+    # they can't outrank measured markets by simply having no cost on record.
+    for c in evaluated:
+        if c.eligible and c.mid is not None and c.trading_daily is None:
+            c.trading_daily, c.measured = -settings.selection.unmeasured_cost_per_day, False
     if smoother is not None:
         smoother.apply(evaluated)
+    # What a market paid while we quoted it beats what one scan of its book suggests.
+    for c in evaluated:
+        seen = (realized or {}).get(c.market.condition_id)
+        if seen is not None and c.mid is not None and seen < c.expected_daily:
+            c.expected_daily = seen
+    apply_quote_share(evaluated, settings, quote_share or {})
     chosen = choose([c for c in evaluated if c.mid is not None], settings, deployable, incumbents)
     return [await enrich(client, c) for c in chosen], evaluated
 
@@ -420,6 +547,7 @@ async def measure_costs(
                 vol_move_limit=r.vol_move_limit,
                 cooldown_seconds=r.cooldown_seconds,
                 guard_move=r.guard_move,
+                guard_fraction=r.guard_fraction,
                 max_one_day_change=sel.max_one_day_change,
             )
             trading = res.trading_pnl / res.days if res.days > 0 else 0.0

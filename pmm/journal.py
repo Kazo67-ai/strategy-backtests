@@ -31,6 +31,8 @@ CREATE TABLE IF NOT EXISTS rewards (
     date TEXT, condition_id TEXT, earnings REAL, PRIMARY KEY (date, condition_id)
 );
 CREATE TABLE IF NOT EXISTS events (ts REAL, kind TEXT, condition_id TEXT, detail TEXT);
+CREATE TABLE IF NOT EXISTS stuck (kind TEXT, key TEXT, until REAL, PRIMARY KEY (kind, key));
+CREATE TABLE IF NOT EXISTS strikes (kind TEXT, key TEXT, count INTEGER, last REAL, PRIMARY KEY (kind, key));
 """
 
 
@@ -90,6 +92,22 @@ class Journal:
     def event(self, kind: str, condition_id: str | None = None, detail: str = "") -> None:
         self.db.execute("INSERT INTO events VALUES (?, ?, ?, ?)", (time.time(), kind, condition_id, detail))
 
+    def save_stuck(self, kind: str, key: str, until: float) -> None:
+        self.db.execute("INSERT OR REPLACE INTO stuck VALUES (?, ?, ?)", (kind, key, until))
+
+    def load_stuck(self, kind: str, now: float) -> dict[str, float]:
+        """Exclusions still running, so a restart doesn't forget stuck markets."""
+        return dict(self.db.execute("SELECT key, until FROM stuck WHERE kind = ? AND until > ?", (kind, now)))
+
+    def add_strike(self, kind: str, key: str, ts: float, memory: float) -> int:
+        """Count one more time this market or event got stuck; strikes older than ``memory`` lapse."""
+        row = self.db.execute(
+            "SELECT count, last FROM strikes WHERE kind = ? AND key = ?", (kind, key)
+        ).fetchone()
+        count = row[0] + 1 if row is not None and ts - row[1] < memory else 1
+        self.db.execute("INSERT OR REPLACE INTO strikes VALUES (?, ?, ?, ?)", (kind, key, count, ts))
+        return count
+
     def commit(self) -> None:
         self.db.commit()
 
@@ -97,6 +115,15 @@ class Journal:
 
     def rows(self, sql: str, params: tuple = ()) -> list[tuple]:
         return list(self.db.execute(sql, params))
+
+    def mid_before(self, condition_id: str, ts: float) -> float | None:
+        """Last recorded mid at or before ``ts`` (the mid while an order that filled then rested)."""
+        row = self.db.execute(
+            "SELECT mid FROM snapshots WHERE condition_id = ? AND ts <= ? AND mid IS NOT NULL "
+            "ORDER BY ts DESC LIMIT 1",
+            (condition_id, ts),
+        ).fetchone()
+        return None if row is None else row[0]
 
     def mid_at(self, condition_id: str, ts: float) -> float | None:
         """First recorded mid at or after ``ts``."""

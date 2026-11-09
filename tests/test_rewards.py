@@ -98,3 +98,24 @@ def test_band_edges_follow_the_docs():
     assert q_min(9, 0, 0.90) == pytest.approx(3)
     assert q_min(9, 0, 0.0999) == 0
     assert q_min(9, 0, 0.9001) == 0
+
+
+def test_touch_mid_is_polymarkets_displayed_price_only_while_tight():
+    from decimal import Decimal as D
+
+    from pmm.models import Book, Level
+    from pmm.rewards import touch_mid
+
+    def b(bid, ask, last=None):
+        return Book(
+            bids=(Level(D(bid), D(100)),),
+            asks=(Level(D(ask), D(100)),),
+            tick=D("0.01"),
+            min_order_size=D(5),
+            last_trade=last,
+        )
+
+    assert touch_mid(b("0.17", "0.22")) == D("0.195")
+    # wide, and the book's last trade (0.76) may be the other token's: no price from this book
+    assert touch_mid(b("0.055", "0.242", last=D("0.76"))) is None
+    assert touch_mid(None) is None

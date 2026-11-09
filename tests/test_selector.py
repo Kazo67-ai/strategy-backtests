@@ -144,6 +144,9 @@ def test_choose_reserves_a_capped_number_of_snipe_slots():
 
     picked = choose([cand("a", 3.0), cand("n1", 0.5, True), cand("n2", 0.4, True), cand("b", 2.0)], s, D(88))
     assert [c.market.condition_id for c in picked] == ["n1", "a", "b"]
+    s.capital.max_markets = 1  # no slot to spare: the new pool competes on return like the rest
+    picked = choose([cand("a", 3.0), cand("n1", 0.5, True), cand("b", 2.0)], s, D(88))
+    assert [c.market.condition_id for c in picked] == ["a"]
 
 
 def test_scan_also_looks_at_the_newest_pools():
@@ -190,9 +193,10 @@ def test_questions_about_past_or_imminent_dates_are_skipped():
     assert latest_question_date("Released by January 3?", now).year == 2027
     assert latest_question_date("Will Shas be in the next government?", now) is None
     s = Settings()
-    past = market_from_reward(reward_market(question="Shipping targeted in Hormuz on October 26, 2026?"), now)
-    soon = market_from_reward(reward_market(question="Senate odds on October 30?"), now)
-    later = market_from_reward(reward_market(question="Senate odds on November 9?"), now)
+    # built at the real time (the fake reward program starts a day before it); judged at `now`
+    past = market_from_reward(reward_market(question="Shipping targeted in Hormuz on October 26, 2026?"), NOW)
+    soon = market_from_reward(reward_market(question="Senate odds on October 30?"), NOW)
+    later = market_from_reward(reward_market(question="Senate odds on November 9?"), NOW)
     assert any("already decided" in r for r in prefilter(past, D("0.5"), s, now))
     assert any("already decided" in r for r in prefilter(soon, D("0.5"), s, now))
     assert prefilter(later, D("0.5"), s, now) == []
@@ -222,3 +226,214 @@ def test_incumbents_need_a_clearly_better_challenger():
     assert choose([held, challenger], s, D(88), frozenset({"held"}))[0].market.condition_id == "held"
     challenger.expected_daily = 2.8
     assert choose([held, challenger], s, D(88), frozenset({"held"}))[0].market.condition_id == "new"
+
+
+def test_scan_excludes_markets_reported_stuck():
+    client = FakeClient({YES: book(bids=(("0.49", 30),), asks=(("0.51", 30),))}, [reward_market()])
+    from tests.fakes import CID
+
+    chosen, evaluated = asyncio.run(scan(client, Settings(), D(110), exclude=frozenset({CID})))
+    assert chosen == [] and any("stuck" in r for c in evaluated for r in c.reasons)
+
+
+def test_quote_share_discounts_markets_that_pause_a_lot():
+    from pmm.selector import apply_quote_share
+
+    s = Settings()
+    contested = Candidate(market(condition_id="a"), mid=D("0.5"), share=0.1, expected_daily=3.0)
+    alone = Candidate(market(condition_id="b"), mid=D("0.5"), share=0.5, expected_daily=100.0)
+    known = Candidate(market(condition_id="c"), mid=D("0.5"), share=0.5, expected_daily=100.0)
+    apply_quote_share([contested, alone, known], s, {"c": 0.25})
+    assert contested.expected_daily == 3.0  # no history, contested: unchanged
+    assert alone.expected_daily == pytest.approx(100 * s.selection.uncontested_quote_share)
+    assert known.expected_daily == pytest.approx(25.0)  # our own history wins over the prior
+
+
+def test_markets_with_an_excluded_tag_are_skipped():
+    tennis = reward_market(
+        condition_id="0x" + "ee" * 32, question="Will X reach the next stage?", yes="77", no="78"
+    )
+    client = FakeClient(
+        {
+            YES: book(bids=(("0.49", 30),), asks=(("0.51", 30),)),
+            "77": book(bids=(("0.49", 30),), asks=(("0.51", 30),)),
+        },
+        [reward_market(), tennis],
+    )
+    client.tagged = [tennis]  # Polymarket tags it "sports"
+    chosen, evaluated = asyncio.run(scan(client, Settings(), D(110)))
+    assert [c.market.yes_asset for c in chosen] == [YES]
+    assert any("tagged sports" in r for c in evaluated for r in c.reasons)
+
+
+def test_tournament_round_questions_are_excluded_by_keyword():
+    s = Settings()
+    m = market_from_reward(
+        reward_market(question="Will Genie Bouchard advance to the Quarterfinals in Women's Singles?"), NOW
+    )
+    assert any("excluded keyword" in r for r in prefilter(m, D("0.5"), s, NOW))
+
+
+def test_candidates_the_replay_did_not_reach_carry_the_unmeasured_cost():
+    s = Settings()
+    s.selection.measure_limit = 0  # nothing replayed
+    client = FakeClient({YES: book(bids=(("0.49", 30),), asks=(("0.51", 30),))}, [reward_market()])
+    _, evaluated = asyncio.run(scan(client, s, D(110)))
+    priced = [c for c in evaluated if c.mid is not None]
+    assert priced and all(c.trading_daily == -s.selection.unmeasured_cost_per_day for c in priced)
+    assert not any(c.measured for c in priced)
+
+
+def test_a_calm_sibling_we_quote_is_not_excluded_with_its_stuck_event():
+    """Run H: Yashar got stuck and took the calm Yisrael Beiteinu (same event) out with it."""
+    calm = reward_market()
+    calm.event_id = "e1"
+    client = FakeClient({YES: book(bids=(("0.49", 30),), asks=(("0.51", 30),))}, [calm])
+    from tests.fakes import CID
+
+    kwargs = dict(exclude_events=frozenset({"e1"}))
+    _, evaluated = asyncio.run(scan(client, Settings(), D(110), **kwargs))
+    assert any("same event" in r for c in evaluated for r in c.reasons)  # new sibling: kept out
+    _, evaluated = asyncio.run(scan(client, Settings(), D(110), incumbents=frozenset({CID}), **kwargs))
+    assert not any("same event" in r for c in evaluated for r in c.reasons)  # quoted sibling stays
+
+
+def test_scan_does_not_count_our_own_live_orders_as_competition():
+    from pmm.models import Order
+
+    mine = [Order("1", YES, "BUY", D("0.49"), D(30)), Order("2", NO, "BUY", D("0.49"), D(30))]
+    alone = FakeClient({YES: book(bids=(("0.40", 100),), asks=(("0.60", 100),))}, [reward_market()])
+    ours = FakeClient(
+        {YES: book(bids=(("0.49", 30), ("0.40", 100)), asks=(("0.51", 30), ("0.60", 100)))}, [reward_market()]
+    )
+    _, base = asyncio.run(scan(alone, Settings(), D(110)))
+    _, seen = asyncio.run(scan(ours, Settings(), D(110), own_orders=mine))
+    assert seen[0].share == pytest.approx(base[0].share)
+    _, counted = asyncio.run(scan(ours, Settings(), D(110)))
+    assert counted[0].share < base[0].share  # without stripping we compete with ourselves
+
+
+def test_markets_we_quote_are_always_priced_even_past_the_book_limit():
+    big = reward_market(condition_id="big", rate=50, yes="y1", no="n1")
+    held = reward_market(condition_id="held", rate=10, yes="y2", no="n2")
+    tight = book(bids=(("0.49", 30),), asks=(("0.51", 30),))
+    client = FakeClient({"y1": tight, "y2": tight}, [big, held])
+    s = Settings()
+    s.selection.book_limit = 1
+    _, evaluated = asyncio.run(scan(client, s, D(110)))
+    assert {c.market.condition_id for c in evaluated if c.mid is not None} == {"big"}
+    _, evaluated = asyncio.run(scan(client, s, D(110), incumbents=frozenset({"held"})))
+    assert {c.market.condition_id for c in evaluated if c.mid is not None} == {"big", "held"}
+
+
+def test_a_new_pool_without_a_price_is_not_sniped():
+    m = market(snipe=True)
+    empty = book(bids=(("0.01", 226),), asks=(("0.99", 226),))
+    c = evaluate(m, empty, Settings(), D(110))
+    assert any("no price" in r for r in c.reasons)
+    wide = book(bids=(("0.40", 50),), asks=(("0.55", 50),))  # wide but priced: still a snipe
+    assert not any("no price" in r for r in evaluate(m, wide, Settings(), D(110)).reasons)
+    from dataclasses import replace
+
+    traded = replace(empty, last_trade=D("0.39"))  # no makers yet, but it has traded (night runs)
+    assert not any("no price" in r for r in evaluate(m, traded, Settings(), D(110)).reasons)
+
+
+def test_one_market_per_event():
+    """Runs N/O held MetaMask 'by March' and 'by June': one announcement hit both."""
+    from dataclasses import replace
+
+    s = Settings()
+    s.capital.max_markets = 4
+    march = Candidate(
+        replace(market(condition_id="mar"), event_id="metamask"),
+        mid=D("0.5"),
+        capital=D(19),
+        expected_daily=9.0,
+    )
+    june = Candidate(
+        replace(market(condition_id="jun"), event_id="metamask"),
+        mid=D("0.5"),
+        capital=D(19),
+        expected_daily=8.0,
+    )
+    other = Candidate(
+        replace(market(condition_id="snb"), event_id="snb"), mid=D("0.5"), capital=D(19), expected_daily=5.0
+    )
+    chosen = {c.market.condition_id for c in choose([march, june, other], s, D(88))}
+    assert chosen == {"mar", "snb"}
+    s.selection.max_markets_per_event = 2
+    assert {c.market.condition_id for c in choose([march, june, other], s, D(88))} == {"mar", "jun", "snb"}
+
+
+def test_liquid_and_thin_market_filters():
+    from dataclasses import replace
+
+    crowded = book(bids=(("0.49", 500),), asks=(("0.51", 500),))  # others dominate the band
+    empty = book(bids=(("0.40", 100),), asks=(("0.60", 100),))  # nobody else in the band
+    m = replace(market(), volume_24h=D(5000))
+    liquid = Settings()
+    liquid.selection.max_share = 0.3
+    assert not any("uncontested" in r for r in evaluate(m, crowded, liquid, D(110)).reasons)
+    assert any("uncontested" in r for r in evaluate(m, empty, liquid, D(110)).reasons)
+    thin = Settings()
+    thin.selection.min_share = 0.3
+    assert any("contested" in r for r in evaluate(m, crowded, thin, D(110)).reasons)
+    assert not any("contested" in r for r in evaluate(m, empty, thin, D(110)).reasons)
+    liquid.selection.min_volume_24h = 10000
+    assert any("thin trading" in r for r in evaluate(m, crowded, liquid, D(110)).reasons)
+
+
+def test_news_and_insider_categories_are_excluded_by_default():
+    s = Settings()
+    now = NOW
+    for q in (
+        'Will "Housewife - Tate McRae" be the #1 US song this week?',
+        "Will Meta be the third-best AI lab at the end of November 2026?",
+        "Will NVIDIA be the largest company in the world by market cap on November 30?",
+        "Israel x Iran ceasefire continues through November 7?",
+        "Will Rockstar's game be the Steam #1 top seller?",
+        "Will Williams-Sonoma (WSM) beat quarterly earnings?",
+        "Walmart (WMT) Q3 US comp sales (ex-fuel) growth 1% to 2%?",
+    ):
+        m = market_from_reward(reward_market(question=q), now)
+        assert any("excluded keyword" in r for r in prefilter(m, D("0.5"), s, now)), q
+    m = market_from_reward(
+        reward_market(question="Will the median home value in Chicago be above $350,000?"), now
+    )
+    assert not any("excluded keyword" in r for r in prefilter(m, D("0.5"), s, now))
+
+
+def test_max_others_spread_skips_books_too_wide_to_price():
+    wide = book(bids=(("0.08", 30),), asks=(("0.41", 30),))  # run small30mid's Elon tweet book
+    s = Settings()
+    s.selection.max_book_width = 100  # isolate the new rule
+    assert not any(
+        "too wide to price" in r for r in evaluate(market(), wide, s, D(100)).reasons
+    )  # off by default
+    s.selection.max_others_spread = 0.30
+    assert any("too wide to price" in r for r in evaluate(market(), wide, s, D(100)).reasons)
+    narrow = book(bids=(("0.38", 30),), asks=(("0.41", 30),))
+    assert not any("too wide to price" in r for r in evaluate(market(), narrow, s, D(100)).reasons)
+
+
+def test_a_market_that_paid_little_while_quoted_is_ranked_on_that():
+    empty = reward_market(condition_id="0x" + "aa" * 32, question="Empty band?", rate=100, yes="31", no="32")
+    busy = reward_market(condition_id="0x" + "bb" * 32, question="Busy band?", rate=100, yes="41", no="42")
+    client = FakeClient(
+        {
+            "31": book(
+                bids=(("0.40", 30),), asks=(("0.60", 30),)
+            ),  # nobody in the band: reads as half the pool
+            "41": book(bids=(("0.49", 300),), asks=(("0.51", 300),)),  # crowded: a small share
+        },
+        [empty, busy],
+    )
+    s = Settings()
+    s.capital.max_markets = 1
+    s.selection.max_book_width = 100
+    s.selection.measure_limit = 0
+    chosen, _ = asyncio.run(scan(client, s, D(110)))
+    assert chosen[0].market.question == "Empty band?"
+    chosen, _ = asyncio.run(scan(client, s, D(110), realized={"0x" + "aa" * 32: 0.5}))
+    assert chosen[0].market.question == "Busy band?"  # it paid $0.50/day when we quoted it

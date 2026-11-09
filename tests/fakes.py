@@ -59,7 +59,7 @@ def sdk_book(asset_id: str, b: Book) -> SimpleNamespace:
         asks=[SimpleNamespace(price=l.price, size=l.size) for l in reversed(b.asks)],
         tick_size=b.tick,
         min_order_size=b.min_order_size,
-        last_trade_price=None,
+        last_trade_price=b.last_trade,
     )
 
 
@@ -107,7 +107,9 @@ class FakeClient:
     async def get_order_books(self, *, asset_ids):
         return tuple(sdk_book(a, self.books[a]) for a in asset_ids if a in self.books)
 
-    def list_reward_markets(self, **_):
+    def list_reward_markets(self, **kwargs):
+        if kwargs.get("tag_slugs"):
+            return AsyncItems(getattr(self, "tagged", []))
         return AsyncItems(self.reward_markets)
 
     async def get_market(self, *, id):
