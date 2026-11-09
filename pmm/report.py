@@ -9,6 +9,7 @@ trading profit that survives informed flow. A market where rewards don't cover t
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 
 from pmm.journal import Journal
 
@@ -27,6 +28,8 @@ class MarketReport:
     capture: float = 0.0  # $ edge at fill time vs the mid
     markouts: dict[str, float] = field(default_factory=dict)  # $ by horizon
     unmarked: int = 0  # fills too recent for the longest horizon
+    scoring_ok: int = 0  # live: resting orders Polymarket said were scoring, summed over checks
+    scoring_checked: int = 0
 
     @property
     def trading_pnl(self) -> float:
@@ -65,6 +68,13 @@ def build(journal: Journal) -> list[MarketReport]:
     for cid, total in journal.rows("SELECT condition_id, SUM(earnings) FROM rewards GROUP BY condition_id"):
         reports.setdefault(cid, MarketReport(cid, cid)).paid_rewards = total or 0.0
 
+    for cid, detail in journal.rows("SELECT condition_id, detail FROM events WHERE kind = 'scoring'"):
+        ok, _, checked = (detail or "").partition("/")
+        if ok.isdigit() and checked.isdigit():
+            r = reports.setdefault(cid, MarketReport(cid, cid))
+            r.scoring_ok += int(ok)
+            r.scoring_checked += int(checked)
+
     last_ts = journal.rows("SELECT MAX(ts) FROM snapshots")[0][0] or 0.0
     for ts, cid, outcome, side, price, size, mid in journal.rows(
         "SELECT ts, condition_id, outcome, side, price, size, mid FROM fills"
@@ -86,6 +96,40 @@ def build(journal: Journal) -> list[MarketReport]:
     return sorted(reports.values(), key=lambda r: r.hours_quoted, reverse=True)
 
 
+def daily_estimates(journal: Journal) -> dict[tuple[str, str], float]:
+    """The bot's estimated reward in $ per (UTC date, market): its $/day estimate summed over
+    the time it was recorded (each snapshot counts until the next, at most a minute)."""
+    out: dict[tuple[str, str], float] = {}
+    rows = journal.rows("SELECT condition_id, ts, est_daily FROM snapshots ORDER BY condition_id, ts")
+    for (cid, ts, est), (next_cid, next_ts, _) in zip(rows, rows[1:], strict=False):
+        if next_cid != cid:
+            continue
+        day = datetime.fromtimestamp(ts, UTC).date().isoformat()
+        out[(day, cid)] = out.get((day, cid), 0.0) + (est or 0.0) * min(next_ts - ts, 60.0) / 86400
+    return out
+
+
+def render_daily(journal: Journal) -> list[str]:
+    """Paid vs estimated per UTC day (live): the number the first live run is for."""
+    paid = {(day, cid): amount for day, cid, amount in journal.rows("SELECT * FROM rewards")}
+    if not paid:
+        return []
+    estimated = daily_estimates(journal)
+    questions = dict(journal.rows("SELECT condition_id, question FROM markets"))
+    lines = ["", "Rewards per UTC day: estimated by the bot vs paid by Polymarket (today: so far)"]
+    for day in sorted({d for d, _ in (*paid, *estimated)}):
+        cids = {c for d, c in (*paid, *estimated) if d == day}
+        est = sum(estimated.get((day, c), 0.0) for c in cids)
+        got = sum(paid.get((day, c), 0.0) for c in cids)
+        ratio = f"{got / est:.0%} of the estimate" if est > 0.005 else "no estimate"
+        lines.append(f"  {day}: est. ${est:.2f}, paid ${got:.2f} ({ratio})")
+        for c in sorted(cids, key=lambda c: -estimated.get((day, c), 0.0)):
+            e, p = estimated.get((day, c), 0.0), paid.get((day, c), 0.0)
+            if e >= 0.005 or p >= 0.005:
+                lines.append(f"    est. ${e:6.2f}  paid ${p:6.2f}  {(questions.get(c) or c)[:60]}")
+    return lines
+
+
 def render(reports: list[MarketReport], journal: Journal) -> str:
     lines = []
     equity = journal.rows("SELECT ts, equity FROM equity ORDER BY ts")
@@ -101,6 +145,7 @@ def render(reports: list[MarketReport], journal: Journal) -> str:
             f"max drawdown {drawdown:.2f}"
         )
         lines.append("(paper equity has no rewards in it; live rewards arrive daily as cash)")
+    lines += render_daily(journal)
     for r in reports:
         lines.append("")
         lines.append(r.question[:90])
@@ -113,6 +158,11 @@ def render(reports: list[MarketReport], journal: Journal) -> str:
             f"  fills {r.fills} (${r.volume:.2f}) | capture {r.capture:+.2f} | markouts {marks or '-'}"
             + (f" | {r.unmarked} fills too recent" if r.unmarked else "")
         )
+        if r.scoring_checked:
+            lines.append(
+                f"  orders scoring rewards: {r.scoring_ok} of {r.scoring_checked} checked "
+                f"({r.scoring_ok / r.scoring_checked:.0%}; Polymarket's own answer, every 5 min)"
+            )
         lines.append(f"  -> {r.advice()}")
     if not reports:
         lines.append("Journal is empty. Run the bot first (paper mode is fine).")

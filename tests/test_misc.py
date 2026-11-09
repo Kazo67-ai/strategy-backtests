@@ -166,3 +166,29 @@ def test_strip_and_overlay_own_orders_round_trip():
     assert [(l.price, l.size) for l in live.asks] == [(D("0.51"), 120)]
     assert strip_orders(live, m, mine) == raw
     assert strip_orders(raw, m, []) is raw
+
+
+def test_report_shows_paid_vs_estimated_per_day_and_scoring():
+    from datetime import UTC, datetime
+
+    j = Journal(":memory:")
+    j.market(market())
+    day = datetime(2026, 11, 10, tzinfo=UTC).timestamp()
+    for k in range(0, 3601, 60):  # one hour quoted at an estimated $24/day = $1.00
+        j.snapshot(day + k, CID, mid=0.5, est_daily=24.0)
+    j.reward("2026-11-10", CID, 0.25)
+    j.event("scoring", CID, "2/2")
+    j.event("scoring", CID, "0/2")
+    estimated = report.daily_estimates(j)
+    assert estimated[("2026-11-10", CID)] == pytest.approx(1.0)
+    text = report.render(report.build(j), j)
+    assert "2026-11-10: est. $1.00, paid $0.25 (25% of the estimate)" in text
+    assert "orders scoring rewards: 2 of 4 checked (50%" in text
+
+
+def test_paper_reports_have_no_payout_section():
+    j = Journal(":memory:")
+    j.market(market())
+    j.snapshot(0.0, CID, mid=0.5, est_daily=1.0)
+    j.snapshot(60.0, CID, mid=0.5, est_daily=1.0)
+    assert "Rewards per UTC day" not in report.render(report.build(j), j)

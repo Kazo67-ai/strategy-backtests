@@ -167,13 +167,17 @@ live will not be better.
 ### 3.7 Go live, small
 
 1. In `config.toml` set `live = true` under `[runtime]`, and start with
-   `max_markets = 1`.
-2. `python -m pmm run --live`
-3. Watch the log for the first hour. Check on polymarket.com that the orders look
-   the way the bot says.
-4. After the first daily payout, compare paid rewards with the bot's estimate in
-   `pmm report`. That tells you whether the reward model matches reality for your
-   markets.
+   `max_markets = 1`. Set `max_cash_usd` (under `[capital]`) to the amount you want to
+   test with: the bot otherwise trades with everything in the wallet.
+2. `python -m pmm check` must print `ready` and no `FAILED` line: it also runs every
+   account read the bot makes (open orders, positions, fills, rewards).
+3. `python -m pmm run --live`
+4. Watch the log for the first hour. Check on polymarket.com that the orders look
+   the way the bot says. `not scoring rewards` warnings mean Polymarket does not count
+   those orders for rewards.
+5. `pmm report` compares the rewards Polymarket paid with the bot's estimate per UTC
+   day (re-read every hour) and shows how often the orders scored. That tells you
+   whether the reward model matches reality for your markets.
 
 The live code path was written against the official SDK and is checked by a contract
 test, but it could not be exercised against Polymarket from the build environment.

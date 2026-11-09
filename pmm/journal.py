@@ -125,6 +125,11 @@ class Journal:
         ).fetchone()
         return None if row is None else row[0]
 
+    def first_equity_since(self, ts: float) -> float | None:
+        """The first equity reading at or after ``ts`` (today's start, for the loss limit)."""
+        row = self.db.execute("SELECT equity FROM equity WHERE ts >= ? ORDER BY ts LIMIT 1", (ts,)).fetchone()
+        return None if row is None else row[0]
+
     def mid_at(self, condition_id: str, ts: float) -> float | None:
         """First recorded mid at or after ``ts``."""
         row = self.db.execute(

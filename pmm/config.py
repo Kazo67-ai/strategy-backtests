@@ -104,6 +104,8 @@ DEFAULT_EXCLUDES = [
 @dataclass
 class CapitalSettings:
     paper_cash: Decimal = Decimal(110)  # starting cash for paper trading
+    # Most the bot puts to work (cash + held shares), whatever the wallet holds; 0 = all of it
+    max_cash_usd: Decimal = Decimal(0)
     reserve_fraction: float = 0.2  # cash never locked in orders
     max_markets: int = 4  # four min-size quotes fit ~$88 of deployable cash
     max_total_inventory_usd: Decimal = Decimal(60)

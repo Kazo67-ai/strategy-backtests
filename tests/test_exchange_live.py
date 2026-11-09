@@ -23,3 +23,9 @@ def test_only_our_new_maker_fills_are_reported():
     ]
     assert parse_maker_fills(trades, ME, 1000, seen) == [("1", "BUY", D("0.14"), D("50"), 2000.0)]
     assert parse_maker_fills(trades, ME, 1000, seen) == []  # not reported twice
+
+
+def test_failed_trades_are_not_fills():
+    failed = trade("t2", 2000, [maker(ME)])
+    failed.status = "FAILED"
+    assert parse_maker_fills([failed], ME, 1000, set()) == []

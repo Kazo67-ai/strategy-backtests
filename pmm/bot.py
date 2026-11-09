@@ -47,6 +47,8 @@ from pmm.selector import RewardSmoother, no_price, scan, tagged_condition_ids
 log = logging.getLogger(__name__)
 HEARTBEAT_SECONDS = 4.0
 SCORING_CHECK_SECONDS = 300.0
+REWARDS_CHECK_SECONDS = 3600.0
+REWARDS_DAYS_BACK = 2  # today (so far) plus this many earlier UTC days, refreshed every hour
 MAX_CONSECUTIVE_ERRORS = 5
 TAG_CACHE_SECONDS = 3600.0
 STRIKE_MEMORY_SECONDS = 86400.0  # a stuck strike older than this is forgiven
@@ -112,7 +114,8 @@ class Bot:
         self._last_select = float("-inf")
         self._last_merge = clock()
         self._last_scoring = clock()
-        self._rewards_day: str | None = None
+        self._last_rewards = float("-inf")
+        self._held_value = ZERO  # value of held shares at the last pass, for the cash cap
         self._errors = 0
         self.smoother = RewardSmoother(settings.selection.smooth_scans)
         self._pause_log: dict[str, deque[tuple[float, bool]]] = {}  # per pass: (ts, paused)
@@ -129,6 +132,31 @@ class Bot:
         self._asset_info: dict[str, tuple[str, str]] = {}  # asset id -> (condition id, outcome)
         self._known: dict[str, MarketInfo] = {}  # every market we quoted, for fills that come late
         self._tagged: tuple[float, frozenset[str]] | None = None  # (fetched at, excluded-tag ids)
+        self._resume_loss_limit()
+
+    def _resume_loss_limit(self) -> None:
+        """A restart on the same UTC day keeps that day's starting equity.
+
+        A halt exits the process; a fresh start used to take the current (lower) equity
+        as the new day start, so restarting the same day quietly lifted the limit.
+        """
+        today = self.now().astimezone(UTC).date()
+        start = datetime(today.year, today.month, today.day, tzinfo=UTC).timestamp()
+        first = self.journal.first_equity_since(start)
+        if first is not None:
+            self.risk.resume_day(today.isoformat(), Decimal(str(first)))
+            log.warning("daily loss limit carries on from today's first equity reading: $%.2f", first)
+
+    def _usable_cash(self, cash: Decimal) -> Decimal:
+        """Cash the bot may put to work: all of it, or up to ``capital.max_cash_usd`` of equity.
+
+        Live, the bot sees the whole wallet; with the cap a larger deposit still trades like
+        the small account the settings were tested on.
+        """
+        cap = self.s.capital.max_cash_usd
+        if cap <= 0:
+            return cash
+        return max(ZERO, min(cash, cap - self._held_value))
 
     # --- market set ----------------------------------------------------------------
 
@@ -191,7 +219,7 @@ class Bot:
             chosen, evaluated = await scan(
                 self.data,
                 self.s,
-                await self.ex.cash(),
+                self._usable_cash(await self.ex.cash()),
                 self.now(),
                 smoother=self.smoother,
                 incumbents=incumbents - stuck,
@@ -288,7 +316,8 @@ class Bot:
             (inv.exposure(marks.get(cid, Decimal("0.5"))) for cid, inv in inventories.items()), ZERO
         )
         inventory_full = exposure >= self.s.capital.max_total_inventory_usd
-        buy_budget = cash * Decimal(str(1 - self.s.capital.reserve_fraction))
+        self._held_value = sum((inventories[cid].value(marks[cid]) for cid in markets if cid in marks), ZERO)
+        buy_budget = self._usable_cash(cash) * Decimal(str(1 - self.s.capital.reserve_fraction))
         budgets = self._budgets(buy_budget)
 
         for cid, market in markets.items():
@@ -387,8 +416,7 @@ class Bot:
 
             await self._finish_exit_if_flat(cid, market, inventories[cid])
 
-        inventory_value = sum((inventories[cid].value(marks[cid]) for cid in markets if cid in marks), ZERO)
-        inventory_value += await self._dust_value(dust, books)
+        inventory_value = self._held_value + await self._dust_value(dust, books)
         self.journal.equity(ts, float(cash), float(inventory_value))
         if self.risk.update_equity(cash + inventory_value, now):
             log.error("halting: %s", self.risk.halted_reason)
@@ -732,7 +760,11 @@ class Bot:
     async def merge_pairs(self) -> None:
         self._last_merge = self.clock()
         for cid, market in {**self.exiting, **self.markets}.items():
-            merged = await self.ex.merge(market)
+            try:
+                merged = await self.ex.merge(market)
+            except Exception as error:  # a network blip here used to end the whole run (live only)
+                log.warning("merge check failed for %s, retrying next time: %s", market.question[:50], error)
+                continue
             if merged <= 0:
                 continue
             self.journal.event("merge", cid, str(merged))
@@ -742,34 +774,51 @@ class Bot:
                 self.last_inventory[cid] = Inventory(previous.yes - merged, previous.no - merged)
 
     async def check_scoring(self) -> None:
-        """Ask Polymarket whether our orders really score; flags model mismatches."""
+        """Ask Polymarket whether our orders really score; flags model mismatches.
+
+        Every check is journaled per market ("scoring", "<scoring>/<orders>"), so the report
+        can show how often our quotes really count, the first thing the live run must answer.
+        """
         self._last_scoring = self.clock()
-        ids = [o.id for orders in self.resting.values() for o in orders]
+        by_market = {cid: [o.id for o in orders] for cid, orders in self.resting.items() if orders}
+        ids = [order_id for order_ids in by_market.values() for order_id in order_ids]
         try:
             scoring = await self.ex.scoring(ids)
         except Exception as error:
-            log.debug("scoring check failed: %s", error)
+            log.warning("scoring check failed: %s", error)
             return
+        for cid, order_ids in by_market.items():
+            checked = [order_id for order_id in order_ids if order_id in scoring]
+            if checked:
+                ok = sum(1 for order_id in checked if scoring[order_id])
+                self.journal.event("scoring", cid, f"{ok}/{len(checked)}")
         missing = [order_id for order_id, ok in scoring.items() if not ok]
         if missing:
             log.warning("%d of %d resting orders are not scoring rewards", len(missing), len(scoring))
             self.journal.event("not_scoring", None, ",".join(missing))
 
     async def record_rewards(self) -> None:
-        """Once per UTC day, store yesterday's paid rewards per market (live only)."""
-        today = self.now().astimezone(UTC).date()
-        if self._rewards_day == today.isoformat():
-            return
-        self._rewards_day = today.isoformat()
+        """Every hour, store the rewards paid per market for today and the last few UTC days.
+
+        Live only. A day's payout can show up hours after midnight: a single look right at
+        00:00 would miss it for good, and the paid-vs-estimated check is the point of the
+        first live run.
+        """
         earnings = getattr(self.ex, "earnings", None)
-        if earnings is None:
+        if earnings is None or self.clock() - self._last_rewards < REWARDS_CHECK_SECONDS:
             return
-        day = (today - timedelta(days=1)).isoformat()
-        try:
-            for condition_id, amount in (await earnings(day)).items():
+        self._last_rewards = self.clock()
+        today = self.now().astimezone(UTC).date()
+        for back in range(REWARDS_DAYS_BACK + 1):
+            day = (today - timedelta(days=back)).isoformat()
+            try:
+                paid = await earnings(day)
+            except Exception as error:
+                log.warning("reward lookup for %s failed, retrying in an hour: %s", day, error)
+                return
+            for condition_id, amount in paid.items():
                 self.journal.reward(day, condition_id, float(amount))
-        except Exception as error:
-            log.debug("reward lookup failed: %s", error)
+        self.journal.commit()
 
     async def heartbeat_loop(self) -> None:
         while not self.stopping:
@@ -868,7 +917,11 @@ class Bot:
             cross = getattr(self.ex, "cross_top", None)  # paper: what live would already have filled
             if cross is not None:
                 cross(market, best_bid, best_ask)
-            await self.ex.cancel_market(market)
+            try:
+                await self.ex.cancel_market(market)
+            except Exception as error:  # the price is running: don't leave the quotes up
+                log.warning("guard cancel failed (%s), cancelling everything", error)
+                await self.ex.cancel_all()
             self.resting[condition_id] = []
         self.journal.event("guard", condition_id, f"mid {quoted} -> {mid}")
         log.warning("guard: price jumped %s -> %s, quotes pulled", quoted, mid)

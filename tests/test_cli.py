@@ -69,3 +69,26 @@ def test_sim_command_replays_real_style_data(monkeypatch, capsys):
     assert cli.main(["sim", "test-market", "--days", "1", "--bands", "0.4,0.8"]) == 0
     out = capsys.readouterr().out
     assert "1 real trades" in out and "0.40" in out and "0.80" in out
+
+
+def test_check_runs_every_account_read_the_bot_uses(capsys):
+    import asyncio
+
+    class Exchange:
+        async def open_orders(self):
+            return []
+
+        async def held_markets(self):
+            return []
+
+        async def drain_fills(self):
+            raise KeyError("maker_orders")
+
+        async def earnings(self, day):
+            return {}
+
+    assert asyncio.run(cli._check_account_reads(Exchange())) is False
+    out = capsys.readouterr().out
+    assert "open orders: 0 open" in out
+    assert "account trades (fill feed): FAILED (KeyError" in out
+    assert "rewards paid" in out

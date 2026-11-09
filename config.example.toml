@@ -4,6 +4,7 @@
 
 [capital]
 paper_cash = 110            # USD the paper account starts with (~100 EUR)
+max_cash_usd = 0            # live: trade at most this much (cash + held shares); 0 = the whole wallet
 reserve_fraction = 0.2      # share of cash never locked in orders
 max_markets = 4             # four min-size quotes fit ~$88; rewards only need to reach $1/day in total
 max_total_inventory_usd = 60  # directional exposure across markets before new buys stop

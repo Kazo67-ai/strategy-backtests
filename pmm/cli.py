@@ -61,10 +61,40 @@ async def cmd_check(settings: Settings, _: argparse.Namespace) -> int:
         print(
             f"relayer API key: {'set' if has_relayer else 'missing (needed for merges on gasless wallets)'}"
         )
+        cap = settings.capital.max_cash_usd
+        usable = "the whole balance" if cap <= 0 else f"up to ${cap:.2f}"
+        print(f"bot may use: {usable} (capital.max_cash_usd)")
+        ok &= await _check_account_reads(exchange)
     finally:
         await exchange.close()
     print("ready" if ok else "NOT ready")
     return 0 if ok else 1
+
+
+async def _check_account_reads(exchange) -> bool:
+    """Run every read the live bot makes on the account once, so a broken one shows up here
+    and not hours into a live run (several of them fail quietly inside the bot)."""
+    from datetime import UTC, datetime, timedelta
+
+    yesterday = (datetime.now(UTC).date() - timedelta(days=1)).isoformat()
+    reads = [
+        ("open orders", exchange.open_orders, lambda r: f"{len(r)} open"),
+        ("held positions", exchange.held_markets, lambda r: f"{len(r)} markets with shares"),
+        ("account trades (fill feed)", exchange.drain_fills, lambda r: "readable"),
+        (
+            f"rewards paid {yesterday}",
+            lambda: exchange.earnings(yesterday),
+            lambda r: f"${sum(r.values()):.2f}",
+        ),
+    ]
+    ok = True
+    for name, call, show in reads:
+        try:
+            print(f"{name}: {show(await call())}")
+        except Exception as error:
+            print(f"{name}: FAILED ({type(error).__name__}: {str(error)[:100]})")
+            ok = False
+    return ok
 
 
 async def cmd_scan(settings: Settings, args: argparse.Namespace) -> int:
@@ -376,6 +406,8 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument("--bands", default="0.2,0.4,0.6,0.8,1.0")
     args = parser.parse_args(argv)
     config = Path(args.config)
+    if not config.exists():
+        print(f"note: no {config} found, using the built-in defaults (copy config.small.toml to config.toml)")
     settings = load_settings(config if config.exists() else None)
     logging.basicConfig(
         level=settings.runtime.log_level,

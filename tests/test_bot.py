@@ -715,3 +715,119 @@ def test_a_thin_book_flicker_does_not_mark_held_shares_down(setup):
     run(bot.step())
     held = journal.rows("SELECT inventory FROM equity ORDER BY ts DESC LIMIT 1")[0][0]
     assert held == pytest.approx(6.0)
+
+
+# --- pre-live review (2026-11-09): live-only paths the paper runs never exercised ---------
+
+
+def test_a_failed_merge_check_does_not_stop_the_bot(setup):
+    """Live merges read balances over the network; a dropped connection there escaped
+    ``run`` and ended the whole process (paper merges never touch the network)."""
+    bot, client, exchange, journal, clock = setup
+
+    async def broken(market):
+        raise ConnectionError("proxy reset")
+
+    exchange.merge = broken
+    run(bot.merge_pairs())  # logged, retried at the next merge check
+    assert bot._last_merge == clock.t
+
+
+def test_rewards_are_refetched_every_hour_for_recent_days(setup):
+    """A day's payout can appear hours after midnight; one look at 00:00 lost it for good."""
+    from datetime import UTC, datetime
+
+    bot, client, exchange, journal, clock = setup
+    bot.now = lambda: datetime(2026, 11, 11, 0, 5, tzinfo=UTC)
+    published: dict[str, dict[str, D]] = {}
+    asked: list[str] = []
+
+    async def earnings(day):
+        asked.append(day)
+        return published.get(day, {})
+
+    exchange.earnings = earnings
+    run(bot.record_rewards())
+    assert asked == ["2026-11-11", "2026-11-10", "2026-11-09"]
+    assert journal.rows("SELECT * FROM rewards") == []
+    published["2026-11-10"] = {CID: D("1.25")}  # paid at 00:40
+    clock.t += 1800
+    run(bot.record_rewards())  # within the hour: no new request
+    assert len(asked) == 3
+    clock.t += 1800
+    run(bot.record_rewards())
+    assert journal.rows("SELECT * FROM rewards") == [("2026-11-10", CID, 1.25)]
+
+
+def test_scoring_checks_are_journaled_per_market(setup):
+    bot, client, exchange, journal, clock = setup
+    run(bot.step())
+    ids = [o.id for o in bot.resting[CID]]
+
+    async def scoring(order_ids):
+        return {order_id: order_id == ids[0] for order_id in order_ids}
+
+    exchange.scoring = scoring
+    run(bot.check_scoring())
+    assert journal.rows("SELECT condition_id, detail FROM events WHERE kind = 'scoring'") == [(CID, "1/2")]
+    assert journal.rows("SELECT detail FROM events WHERE kind = 'not_scoring'") == [(ids[1],)]
+
+
+def test_the_cash_cap_keeps_a_bigger_wallet_trading_like_a_small_one(setup):
+    bot, client, exchange, journal, clock = setup
+    assert bot._usable_cash(D(110)) == D(110)  # 0 = no cap
+    bot.s.capital.max_cash_usd = D(43)
+    bot._held_value = D(9)  # shares bought earlier count against the cap
+    assert bot._usable_cash(D(101)) == D(34)
+    assert bot._usable_cash(D(20)) == D(20)
+    bot.s.capital.max_cash_usd = D(10)  # $8 to spend: a 20-share quote locks $9.60
+    bot._held_value = D(0)
+    run(bot.step())
+    assert [o for o in run(exchange.open_orders()) if o.side == "BUY"] == []
+
+
+def test_a_restart_on_the_same_day_keeps_the_daily_loss_limit(tmp_path):
+    """A halt exits the process; restarting it the same UTC day used to reset the limit."""
+    from datetime import UTC, datetime
+
+    settings = Settings()
+    settings.quoting.band_fraction = 0.5
+    settings.risk.stop_file = str(tmp_path / "STOP")
+    settings.risk.max_daily_loss_usd = D(5)
+    settings.risk.loss_check_passes = 1
+    clock = Clock()
+    clock.t = datetime(2026, 11, 10, 9, tzinfo=UTC).timestamp()
+
+    def now():
+        return datetime.fromtimestamp(clock.t, UTC)
+
+    path = tmp_path / "journal.sqlite"
+    client = FakeClient({YES: book()})
+    first = Bot(settings, PaperExchange(client, D(110)), client, Journal(path), clock=clock, now=now)
+    first.set_markets([market()])
+    run(first.step())  # the day starts at $110
+    first.journal.close()
+
+    clock.t += 3600  # restarted an hour later with $8 less
+    again = Bot(settings, PaperExchange(client, D(102)), client, Journal(path), clock=clock, now=now)
+    again.set_markets([market()])
+    assert again.risk.day_start_equity == D(110)
+    run(again.step())
+    assert again.halted
+
+    clock.t += 86400  # the next UTC day starts afresh
+    again.halted = False
+    run(again.step())
+    assert not again.halted
+
+
+def test_a_failed_guard_cancel_cancels_everything(setup):
+    bot, client, exchange, journal, clock = setup
+    run(bot.step())
+
+    async def broken(market):
+        raise ConnectionError("proxy reset")
+
+    exchange.cancel_market = broken
+    run(bot.on_tick(YES, D("0.44"), D("0.46")))  # mid 0.50 -> 0.45
+    assert run(exchange.open_orders()) == []

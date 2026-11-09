@@ -11,6 +11,7 @@
 
 [capital]
 paper_cash = 43             # USD the paper account starts with (~40 EUR)
+max_cash_usd = 43           # live: trade at most this much (cash + held shares) even if the wallet holds more
 reserve_fraction = 0.15     # share of cash never locked in orders
 max_markets = 1             # no reward market takes fewer than 20 shares: a two-sided quote locks ~$19 (one fits,
                             # plus selling a filled position from the last one)

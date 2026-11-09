@@ -232,8 +232,8 @@ def parse_maker_fills(
     fills = []
     for trade in trades:
         ts = trade.matched_at.timestamp()
-        if trade.id in seen or ts < since:
-            continue
+        if trade.id in seen or ts < since or getattr(trade, "status", None) == "FAILED":
+            continue  # a FAILED trade never settled: no shares changed hands
         seen.add(trade.id)
         for maker in trade.maker_orders:
             if str(maker.maker_address).lower() == wallet:

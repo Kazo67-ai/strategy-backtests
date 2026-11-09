@@ -49,6 +49,11 @@ class RiskManager:
             return True
         return False
 
+    def resume_day(self, day: str, start_equity: Decimal) -> None:
+        """Carry a UTC day's starting equity over a restart (``day`` is YYYY-MM-DD)."""
+        self._day = day
+        self.day_start_equity = start_equity
+
     def stop_requested(self) -> bool:
         return Path(self.risk.stop_file).exists()
 

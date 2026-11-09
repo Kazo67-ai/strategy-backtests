@@ -1,12 +1,16 @@
-# HANDOFF: Polymarket market maker, state as of 2026-11-09 20:30 UTC
+# HANDOFF: Polymarket market maker, state as of 2026-11-09 21:00 UTC (pre-live review, §7d)
 
 Read this first. It supersedes `research/BRIEFING.md`. §0 is the status at a glance, §4 is how the bot works today,
 §6 is the full chronological log of every paper test, §7 is what to do next. Details live in the files linked below.
 
 ## 0. Status at a glance
 
-- **What exists:** a working Polymarket liquidity-reward market maker (`pmm`), paper and live modes, 166 offline tests,
+- **What exists:** a working Polymarket liquidity-reward market maker (`pmm`), paper and live modes, 176 offline tests,
   lint clean, CI green on Python 3.11 and 3.13. Small-account settings: `config.small.toml` (€40 / $43, one market).
+- **Pre-live review (2026-11-09 evening, §7d):** six live-only problems fixed (a merge-check crash, missed reward
+  payouts, the bot using the whole wallet, a same-day restart lifting the loss limit, a silent guard-cancel
+  failure, failed trades read as fills); `pmm check` now runs every account read the bot uses; `pmm report` shows
+  paid vs estimated per UTC day and how often Polymarket says our orders score.
 - **Paper results on Polymarket's real books** (estimated rewards + trading P&L from real prints; §6 has every run):
 
   | Test | Window | Recommended setup (all fixes, €40) | Best variant |
@@ -30,7 +34,7 @@ Read this first. It supersedes `research/BRIEFING.md`. §0 is the status at a gl
   `pmm report` shows paid vs estimated per market.
 - **Nothing is running.** The minute sampler was stopped at 20:17 UTC on 2026-11-09 at the user's request; its data
   is in `research/data/minute.sqlite` (gitignored, local to the container) and the results are in §6 and §5.
-- **PR #2** (75 commits, everything since PR #1) is open, mergeable and green; the user is merging it on 2026-11-09.
+- **PR #2** (75 commits) is merged into `main`. The pre-live review is on branch `claude/epic-knuth-t18z7t`.
 
 ## 1. The user and the goal
 
@@ -49,9 +53,9 @@ Read this first. It supersedes `research/BRIEFING.md`. §0 is the status at a gl
 
 - Repo `Kazo67-ai/strategy-backtests`. The old backtest code was deleted and stays in git history.
 - PR #1 (merged into `main`, up to b433e92) held the first working bot.
-- Branch `claude/serene-goldberg-h7f9yz` → **PR #2**, 75 commits on top of `main` (latest fd5e46c + this handoff).
-  Everything in §4 is in it.
-- Tests: `python -m pytest -q` (166 pass). Lint: `ruff check pmm tests && ruff format --check pmm tests`.
+- Branch `claude/serene-goldberg-h7f9yz` → **PR #2**, 75 commits, merged into `main` (72f3ad3).
+- Branch `claude/epic-knuth-t18z7t`: the pre-live review (§7d) on top of `main`; no PR yet.
+- Tests: `python -m pytest -q` (176 pass). Lint: `ruff check pmm tests && ruff format --check pmm tests`.
   CI (`.github/workflows/tests.yml`) runs both on Python 3.11 and 3.13.
 - Commit as `Claude <noreply@anthropic.com>`; a stop hook flags any other identity. Squash agent branches when merging.
 - `data/` and `research/data/` are gitignored: paper journals and sampler databases stay in the container.
@@ -65,8 +69,8 @@ Read this first. It supersedes `research/BRIEFING.md`. §0 is the status at a gl
 - Reachable hosts: polymarket.com, clob., gamma-api., data-api., ws-subscriptions-clob., relayer-v2.
   (all .polymarket.com), polygon.drpc.org, PyPI. **docs.polymarket.com does not resolve any more (2026-11-09)**: the
   user would have to allow it in the environment's network settings to re-read the reward docs.
-- Python venv with the SDK: `/tmp/claude-0/-home-user-strategy-backtests/c7c414a5-42ee-519e-b7d9-98517ee5c09a/scratchpad/venv/bin/python`.
-  It is gone in a new container: recreate with `pip install -e ".[dev]" ruff`. SDK: `polymarket-client` 0.14
+- Python venv with the SDK: `<scratchpad>/venv/bin/python` (last: session 65d0befd…). It is gone in a new
+  container: recreate with `python3 -m venv <scratchpad>/venv && <scratchpad>/venv/bin/pip install -e ".[dev]" ruff`. SDK: `polymarket-client` 0.14
   (import `polymarket`), pinned below 0.15.
 - **Polymarket Data API v1 is retired**: use `https://data-api.polymarket.com/v2/...` (`/v2/trades?condition_id=…&
   taker_only=true|false`, `/v2/value?user=…`).
@@ -150,7 +154,7 @@ Every 10 minutes (`snipe_reselect_minutes`; `reselect_minutes` = 60 without snip
 
 ### Key settings in `config.small.toml` (the recommended live start)
 
-€40 ($43 paper cash), 15% reserve, 1 market, $10 per-market and $20 total inventory, $5 daily loss limit,
+€40 ($43 paper cash, `max_cash_usd` 43 so a bigger live wallet still trades as €40), 15% reserve, 1 market, $10 per-market and $20 total inventory, $5 daily loss limit,
 `alone_band_fraction` 0.85, `realized_hours` 3, `exit_during_pause` true, `max_others_spread` 0 (off), quiet hours off,
 `live = false` (set true for the live run).
 
@@ -1153,13 +1157,17 @@ The same five configs as the night test, in `data/6h2/<name>/`, with the side sc
 
 1. **User, on their own computer, no money needed:**
    - `git pull`, `pip install -e .`, copy `config.small.toml` to `config.toml`;
-   - `python -m pmm --config config.toml check` (geoblock, wallet, balance, approvals);
+   - `python -m pmm --config config.toml check` (geoblock, wallet, balance, approvals, and since §7d every account
+     read the live bot makes: open orders, held positions, the fill feed, yesterday's rewards; any FAILED line
+     must be fixed before going live);
    - optionally `python -m pmm latency --throwaway` (§7c): proves order signing and posting from their location.
 2. **Live calibration run, €40, 2–3 days** (the only way to learn the real payout):
    - `setup-approvals`, set `live = true`, `python -m pmm --config config.toml run --live`;
    - use an account with no other open orders (cancel-all at start); watch the first 30 min for `order rejected` /
-     `order not accepted` / `not_scoring` lines;
-   - after each 00:00 UTC: `python -m pmm --config config.toml report` → paid vs estimated per market;
+     `order not accepted` / `not scoring rewards` lines. Many `not scoring` lines while alone in the band (edge
+     quoting at 0.85) would confirm the prime suspect of §0: then set `alone_band_fraction = 0`;
+   - any time (rewards are re-read hourly, today's so far included): `python -m pmm --config config.toml report` →
+     "Rewards per UTC day: estimated vs paid" and "orders scoring rewards: x of y" per market;
    - suggested variant to build first (not built yet): a `config.calibrate.toml` that quotes only near the band edge
      (`band_fraction` and `band_choices` ≈ 0.85) so it almost never fills; the payout ratio then calibrates every
      estimate at near-zero trading risk;
@@ -1179,8 +1187,11 @@ The same five configs as the night test, in `data/6h2/<name>/`, with the side sc
    - `LiveExchange` has no automated tests; its 18 SDK calls and response fields were checked against
      polymarket-client 0.14 by introspection (2026-11-08);
    - `drain_fills` reads only the first page of account trades;
-   - a halt exits the process instead of sleeping until 00:00 UTC;
+   - a halt exits the process instead of sleeping until 00:00 UTC (a same-day restart now keeps the day's
+     starting equity, so it halts again if the loss is real);
    - paper accounts don't survive restarts;
+   - a market rescan takes ~46 s (measured 2026-11-09, mostly the trade replay); no quoting pass runs meanwhile
+     (resting orders, heartbeat and guard keep working). Event-loop stalls stay under 0.1 s, so the heartbeat is safe;
    - O13 new-pool adverse selection unmeasured; date-ladder consistency guard and token-aware budget fitting not
      built (§7b).
 
@@ -1217,6 +1228,43 @@ Built and tested (5ebf044): `pmm/latency.py`, the `latency` command, `tests/test
   feed first event 1.3 s, signing ~4 ms; posting skipped (blocked). One bot pass ≈ 11 calls ≈ 1.6 s, well inside
   the 10 s loop; guard reaction is sub-second.
 - **Next:** the user runs `python -m pmm latency --throwaway` on their machine (§7 step 1).
+
+## 7d. Pre-live review, 2026-11-09 evening (user request: "check everything before running live")
+
+All in branch `claude/epic-knuth-t18z7t`, each with a test that fails on the old code:
+1. **Merge check could end a live run.** `LiveExchange.merge` reads balances over the network before its own
+   try-block, and `merge_pairs` ran outside `run`'s error handling: one network error at a 10-minute merge check
+   ended the process (paper merges never touch the network, so no paper run could show it). Now logged and retried.
+2. **Reward payouts could be missed for good.** `record_rewards` asked once, at the first pass after 00:00 UTC; a
+   payout published later never reached the journal, and that number is the point of the live run. Now every hour
+   for today (so far) and the two days before (`INSERT OR REPLACE`). Lookup failures are warnings, not debug.
+3. **The live bot used the whole wallet.** `paper_cash` only sizes paper accounts; live, cash is the wallet balance,
+   and docs/GUIDE.md suggests depositing ~€100. With €100 the scan could pick a 100-share market and one fill could
+   be ~$50 against a $5 loss limit. New `capital.max_cash_usd` (cash + held shares, 0 = off), 43 in `config.small.toml`.
+4. **A same-day restart lifted the daily loss limit** (the halt exits; a new process took the lower equity as the
+   day's start). The bot now resumes the day's first equity reading from the journal.
+5. **Guard cancel failures were silent**: a failed `cancel_market` in `on_tick` surfaced as a debug "reconnecting"
+   line and left the quotes up during a jump. Now falls back to `cancel_all` with a warning.
+6. `parse_maker_fills` skips trades with status FAILED (they never settled).
+
+Also: `check_scoring` journals "scoring k/n" per market at every check and `pmm report` shows it; `pmm report`
+has a per-UTC-day paid vs estimated table (estimate = the snapshots' $/day integrated over time, capped at 50%
+alone like the selector, so the ratio is the factor to scale the selector by); `pmm check` runs every account read
+(open orders, positions, fill feed, yesterday's rewards); the CLI says when no config file was found.
+
+Checked and fine: every SDK field `LiveExchange` reads exists in polymarket-client 0.14 (incl. `OrderResponse.ok/
+order_id/code/message`, `ClobTrade.maker_orders/matched_at/status`, `MakerOrder.maker_address/matched_amount`);
+`merge_positions` handles neg-risk markets and reads on-chain balances; `place_limit_order` only sends an approval
+transaction after an "allowance is not enough" rejection; heartbeat every 4 s is within the SDK's "every 5 s"; no
+current reward-market token is a V2 position id (0 of 6,002), so `market.v2` being unset on scanned markets is latent
+only (`enrich` sets it for chosen markets anyway).
+
+Not changed, for the user to decide (see the reply of 2026-11-09):
+- a halt still exits instead of sleeping until 00:00 UTC;
+- `drain_fills` reads only the first page of account trades (fine at one market);
+- whether rewards arrive as the trading collateral (pUSD) or as USDC.e: look at the wallet after the first payout;
+- the CLOB balance endpoint may lag on-chain changes after a merge (the SDK's balance refresh is private); watch for
+  `order rejected ... not enough balance` on SELLs right after a `merged` line.
 
 ## 8. File map
 
