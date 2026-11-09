@@ -12,7 +12,7 @@ Read this first. It supersedes `research/BRIEFING.md`. §0 is the status at a gl
   failed trades read as fills, halt ending the process, rescans stopping the quote loop, one-page fill feed,
   balance lag after merges, V2 ids, reward token); `pmm check` runs every account read the bot uses; `pmm report`
   shows paid vs estimated (and the uncapped published rule) per UTC day and how often our orders score.
-  **PR #3** holds it. A 5 h paper test of this code started 2026-11-09 ~21:15 UTC (§6, last subsection).
+  **PR #3** holds it. A 5 h paper test of this code runs 2026-11-09 20:46 → 2026-11-10 01:46 UTC (§6, last subsection).
 - **Paper results on Polymarket's real books** (estimated rewards + trading P&L from real prints; §6 has every run):
 
   | Test | Window | Recommended setup (all fixes, €40) | Best variant |
@@ -1155,6 +1155,14 @@ The same five configs as the night test, in `data/6h2/<name>/`, with the side sc
     possibilities: unpublished eligibility rules, or pools listed but not fully paid. Only a live account's
     `check_scoring` and daily payouts can settle it (§7 step 2). The full report text is reproducible with
     `python research/minute_report.py`.
+
+### 5-hour test of the pre-live code, 2026-11-09 20:46 → 2026-11-10 01:46 UTC (user request; hourly updates)
+
+- Code 4896c69 (PR #3, §7d). Two paper runs in `data/r7/<run>-<segment>/`, configs `data/r7/<run>.toml`:
+  `all40` = `config.small.toml` unchanged; `noedge40` = the same with `alone_band_fraction = 0` (edge quoting won
+  r5 and lost r6, still open). Scratchpad `r7_launch.sh` (END=unix end time; relaunches dead runs as new segments)
+  and `r7_status.py` (per run: estimated rewards, uncapped rule, trading = equity change, fills, halts, errors).
+- Results: (filled in at the end)
 
 ## 7. Next steps (in order)
 
