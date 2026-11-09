@@ -96,11 +96,17 @@ def build(journal: Journal) -> list[MarketReport]:
     return sorted(reports.values(), key=lambda r: r.hours_quoted, reverse=True)
 
 
-def daily_estimates(journal: Journal) -> dict[tuple[str, str], float]:
+def daily_estimates(journal: Journal, column: str = "est_daily") -> dict[tuple[str, str], float]:
     """The bot's estimated reward in $ per (UTC date, market): its $/day estimate summed over
-    the time it was recorded (each snapshot counts until the next, at most a minute)."""
+    the time it was recorded (each snapshot counts until the next, at most a minute).
+
+    ``est_daily`` is the bot's planning estimate (a lone share capped at 50%, as the selector
+    uses); ``formula_daily`` is the published rule without that cap.
+    """
+    if column not in ("est_daily", "formula_daily"):
+        raise ValueError(column)
     out: dict[tuple[str, str], float] = {}
-    rows = journal.rows("SELECT condition_id, ts, est_daily FROM snapshots ORDER BY condition_id, ts")
+    rows = journal.rows(f"SELECT condition_id, ts, {column} FROM snapshots ORDER BY condition_id, ts")
     for (cid, ts, est), (next_cid, next_ts, _) in zip(rows, rows[1:], strict=False):
         if next_cid != cid:
             continue
@@ -115,14 +121,21 @@ def render_daily(journal: Journal) -> list[str]:
     if not paid:
         return []
     estimated = daily_estimates(journal)
+    formula = daily_estimates(journal, "formula_daily")
     questions = dict(journal.rows("SELECT condition_id, question FROM markets"))
-    lines = ["", "Rewards per UTC day: estimated by the bot vs paid by Polymarket (today: so far)"]
+    lines = [
+        "",
+        "Rewards per UTC day: estimated by the bot vs paid by Polymarket (today: so far)",
+        "(est. = the bot's planning estimate, a lone share capped at 50%;",
+        " rule = Polymarket's published rule without that cap)",
+    ]
     for day in sorted({d for d, _ in (*paid, *estimated)}):
         cids = {c for d, c in (*paid, *estimated) if d == day}
         est = sum(estimated.get((day, c), 0.0) for c in cids)
+        rule = sum(formula.get((day, c), 0.0) for c in cids)
         got = sum(paid.get((day, c), 0.0) for c in cids)
         ratio = f"{got / est:.0%} of the estimate" if est > 0.005 else "no estimate"
-        lines.append(f"  {day}: est. ${est:.2f}, paid ${got:.2f} ({ratio})")
+        lines.append(f"  {day}: est. ${est:.2f} (rule ${rule:.2f}), paid ${got:.2f} ({ratio})")
         for c in sorted(cids, key=lambda c: -estimated.get((day, c), 0.0)):
             e, p = estimated.get((day, c), 0.0), paid.get((day, c), 0.0)
             if e >= 0.005 or p >= 0.005:

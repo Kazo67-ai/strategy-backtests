@@ -5,12 +5,14 @@ Read this first. It supersedes `research/BRIEFING.md`. §0 is the status at a gl
 
 ## 0. Status at a glance
 
-- **What exists:** a working Polymarket liquidity-reward market maker (`pmm`), paper and live modes, 176 offline tests,
+- **What exists:** a working Polymarket liquidity-reward market maker (`pmm`), paper and live modes, 187 offline tests,
   lint clean, CI green on Python 3.11 and 3.13. Small-account settings: `config.small.toml` (€40 / $43, one market).
-- **Pre-live review (2026-11-09 evening, §7d):** six live-only problems fixed (a merge-check crash, missed reward
-  payouts, the bot using the whole wallet, a same-day restart lifting the loss limit, a silent guard-cancel
-  failure, failed trades read as fills); `pmm check` now runs every account read the bot uses; `pmm report` shows
-  paid vs estimated per UTC day and how often Polymarket says our orders score.
+- **Pre-live review (2026-11-09 evening, §7d):** twelve live-only problems fixed (merge-check crash, missed reward
+  payouts, the bot using the whole wallet, same-day restart lifting the loss limit, silent guard-cancel failure,
+  failed trades read as fills, halt ending the process, rescans stopping the quote loop, one-page fill feed,
+  balance lag after merges, V2 ids, reward token); `pmm check` runs every account read the bot uses; `pmm report`
+  shows paid vs estimated (and the uncapped published rule) per UTC day and how often our orders score.
+  **PR #3** holds it. A 5 h paper test of this code started 2026-11-09 ~21:15 UTC (§6, last subsection).
 - **Paper results on Polymarket's real books** (estimated rewards + trading P&L from real prints; §6 has every run):
 
   | Test | Window | Recommended setup (all fixes, €40) | Best variant |
@@ -55,7 +57,7 @@ Read this first. It supersedes `research/BRIEFING.md`. §0 is the status at a gl
 - PR #1 (merged into `main`, up to b433e92) held the first working bot.
 - Branch `claude/serene-goldberg-h7f9yz` → **PR #2**, 75 commits, merged into `main` (72f3ad3).
 - Branch `claude/epic-knuth-t18z7t`: the pre-live review (§7d) on top of `main`; no PR yet.
-- Tests: `python -m pytest -q` (176 pass). Lint: `ruff check pmm tests && ruff format --check pmm tests`.
+- Tests: `python -m pytest -q` (187 pass). Lint: `ruff check pmm tests && ruff format --check pmm tests`.
   CI (`.github/workflows/tests.yml`) runs both on Python 3.11 and 3.13.
 - Commit as `Claude <noreply@anthropic.com>`; a stop hook flags any other identity. Squash agent branches when merging.
 - `data/` and `research/data/` are gitignored: paper journals and sampler databases stay in the container.
@@ -141,7 +143,8 @@ Every 10 minutes (`snipe_reselect_minutes`; `reselect_minutes` = 60 without snip
 - **Daily loss limit** (`max_daily_loss_usd`, $5 in `config.small.toml`): judged on the median of 6 readings; held
   shares are valued at the touch midpoint while the book is ≤ 10¢ wide, else the last tight midpoint clamped into
   the others' bid/ask (`bot._mark`; never the book's `last_trade_price`, which is market-wide). A halt cancels all
-  orders and **exits the process**; restart after 00:00 UTC.
+  orders, places none until 00:00 UTC and then carries on (`resume_next_day`, default true; false = exit as before).
+  A restart the same day keeps the day's first equity reading (journal), so it cannot lift the limit.
 - Optional `quiet_hours_utc` and scheduled `blackouts`; `burn_after_fill_hours` (leave a market after a fill) is off.
 - Fills reported late (trade feeds lag up to 5 min) are journaled at their trade time; a late fill in a market
   already left puts it back on the exit list.
@@ -1186,12 +1189,9 @@ The same five configs as the night test, in `data/6h2/<name>/`, with the side sc
 5. **Known gaps:**
    - `LiveExchange` has no automated tests; its 18 SDK calls and response fields were checked against
      polymarket-client 0.14 by introspection (2026-11-08);
-   - `drain_fills` reads only the first page of account trades;
-   - a halt exits the process instead of sleeping until 00:00 UTC (a same-day restart now keeps the day's
-     starting equity, so it halts again if the loss is real);
    - paper accounts don't survive restarts;
-   - a market rescan takes ~46 s (measured 2026-11-09, mostly the trade replay); no quoting pass runs meanwhile
-     (resting orders, heartbeat and guard keep working). Event-loop stalls stay under 0.1 s, so the heartbeat is safe;
+   - a market rescan takes ~46 s (measured 2026-11-09, mostly the trade replay); it now runs beside the quote loop.
+     Event-loop stalls stay under 0.1 s, so the heartbeat is safe;
    - O13 new-pool adverse selection unmeasured; date-ladder consistency guard and token-aware budget fitting not
      built (§7b).
 
@@ -1259,12 +1259,22 @@ transaction after an "allowance is not enough" rejection; heartbeat every 4 s is
 current reward-market token is a V2 position id (0 of 6,002), so `market.v2` being unset on scanned markets is latent
 only (`enrich` sets it for chosen markets anyway).
 
-Not changed, for the user to decide (see the reply of 2026-11-09):
-- a halt still exits instead of sleeping until 00:00 UTC;
-- `drain_fills` reads only the first page of account trades (fine at one market);
-- whether rewards arrive as the trading collateral (pUSD) or as USDC.e: look at the wallet after the first payout;
-- the CLOB balance endpoint may lag on-chain changes after a merge (the SDK's balance refresh is private); watch for
-  `order rejected ... not enough balance` on SELLs right after a `merged` line.
+Second round, same evening (user: "do all fixes and improvements"):
+7. **A halt ended the process**, so an unattended run stayed off. Now no orders until 00:00 UTC, then it carries on
+   (`risk.resume_next_day`, default true); the new day's loss check starts with a fresh median.
+8. **Rescans stopped the quote loop for ~46 s** every 10 min (no requotes, no sells of fills). They now run as a
+   background task; the first scan (nothing to quote yet) still blocks. One rescan at a time; cancelled at exit.
+9. **`drain_fills` read only the first page** of account trades. Now every page since 15 min before the newest
+   trade seen (`after=`), at most 1,000 trades per read.
+10. **Balances could lag after a merge** (the order server keeps its own copy). After each merge the bot calls
+    `/balance-allowance/update` for cash and both tokens, as the SDK does after approvals (private SDK helper,
+    pinned by tests/test_sdk_contract.py).
+11. **V2 position ids**: `LiveExchange.inventory` reads V2-ness from the id itself (`is_v2_position_id`, as the SDK
+    does) instead of `market.v2`, which scanned markets never set. Latent today (0 of 6,002 tokens are V2).
+12. **Reward token**: `earnings` warns once if a payout's `asset_address` isn't the trading collateral (pUSD), and
+    `pmm check` prints which token yesterday's rewards came in. The SDK has no conversion call.
+Also: snapshots now journal `formula_daily` (the published rule without the 50% lone-share cap; old journals get
+the column on open) and the report's per-day line shows it as "rule"; a failing fill feed warns once per streak.
 
 ## 8. File map
 

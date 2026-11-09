@@ -61,6 +61,8 @@ async def cmd_check(settings: Settings, _: argparse.Namespace) -> int:
         print(
             f"relayer API key: {'set' if has_relayer else 'missing (needed for merges on gasless wallets)'}"
         )
+        collateral = exchange.collateral_token()
+        print(f"trading cash token: {collateral or 'unknown'} (rewards paid in another token show a warning)")
         cap = settings.capital.max_cash_usd
         usable = "the whole balance" if cap <= 0 else f"up to ${cap:.2f}"
         print(f"bot may use: {usable} (capital.max_cash_usd)")
@@ -84,7 +86,7 @@ async def _check_account_reads(exchange) -> bool:
         (
             f"rewards paid {yesterday}",
             lambda: exchange.earnings(yesterday),
-            lambda r: f"${sum(r.values()):.2f}",
+            lambda r: f"${sum(r.values()):.2f}" + _reward_tokens(exchange),
         ),
     ]
     ok = True
@@ -95,6 +97,16 @@ async def _check_account_reads(exchange) -> bool:
             print(f"{name}: FAILED ({type(error).__name__}: {str(error)[:100]})")
             ok = False
     return ok
+
+
+def _reward_tokens(exchange) -> str:
+    assets = getattr(exchange, "reward_assets", set())
+    collateral = exchange.collateral_token() if hasattr(exchange, "collateral_token") else ""
+    if not assets:
+        return ""
+    if assets == {collateral}:
+        return " (paid in the trading cash)"
+    return f" (paid in {', '.join(sorted(assets))}: NOT the trading cash, convert on polymarket.com)"
 
 
 async def cmd_scan(settings: Settings, args: argparse.Namespace) -> int:

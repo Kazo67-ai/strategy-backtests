@@ -54,6 +54,11 @@ class RiskManager:
         self._day = day
         self.day_start_equity = start_equity
 
+    def clear_halt(self) -> None:
+        """Start the new day's loss check afresh after a halt (old readings would skew the median)."""
+        self.halted_reason = None
+        self._equity.clear()
+
     def stop_requested(self) -> bool:
         return Path(self.risk.stop_file).exists()
 

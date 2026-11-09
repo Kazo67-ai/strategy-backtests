@@ -88,6 +88,7 @@ guard_move = 0.03           # websocket guard: jump that pulls quotes immediatel
 guard_fraction = 0.7        # ...or 70% of the way to our nearest order, whichever is smaller
 max_touch_spread = 0.2      # never quote when others' best bid and ask are further apart (no price)
 burn_after_fill_hours = 0   # after a fill, leave the market and its event this long (0 = off; staying paid in tests)
+resume_next_day = true      # after a loss-limit halt: no orders until 00:00 UTC, then carry on (false = exit)
 stop_file = "STOP"          # create this file to stop the bot cleanly
 
 # Scheduled news you know about: debates, data releases, court dates, games.

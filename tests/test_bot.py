@@ -831,3 +831,94 @@ def test_a_failed_guard_cancel_cancels_everything(setup):
     exchange.cancel_market = broken
     run(bot.on_tick(YES, D("0.44"), D("0.46")))  # mid 0.50 -> 0.45
     assert run(exchange.open_orders()) == []
+
+
+def test_a_loss_limit_halt_waits_for_the_next_utc_day_and_carries_on(tmp_path):
+    """The halt used to end the process: an unattended run stayed off for good."""
+    from datetime import UTC, datetime
+
+    settings = Settings()
+    settings.quoting.band_fraction = 0.5
+    settings.risk.stop_file = str(tmp_path / "STOP")
+    settings.risk.max_daily_loss_usd = D(5)
+    settings.risk.loss_check_passes = 1
+    settings.runtime.refresh_seconds = 0
+    settings.runtime.websocket_guard = False
+    clock = Clock()
+    clock.t = datetime(2026, 11, 10, 22, tzinfo=UTC).timestamp()
+    client = FakeClient({YES: book()})
+    exchange = PaperExchange(client, D(110))
+    bot = Bot(settings, exchange, client, Journal(":memory:"), clock=clock)
+    bot.set_markets([market()])
+    waits = []
+
+    def now():
+        if bot.halted:  # every poll while halted moves the clock an hour on
+            waits.append(clock.t)
+            clock.t += 3600
+        return datetime.fromtimestamp(clock.t, UTC)
+
+    bot.now = now
+
+    async def no_scan():
+        bot._last_select = clock.t
+
+    bot.select_markets = no_scan
+    run(bot.step())
+    exchange._cash -= D(10)
+    run(bot.run(max_steps=3))
+    assert len(waits) >= 2  # waited through 23:00 into the next day
+    assert not bot.halted
+    assert bot.journal.rows("SELECT kind FROM events WHERE kind IN ('halt', 'resume_after_halt')") == [
+        ("halt",),
+        ("resume_after_halt",),
+    ]
+    # quoting again after the wait (the run's exit then cancelled the orders)
+    assert bot.journal.rows("SELECT bid FROM snapshots ORDER BY ts DESC LIMIT 1")[0][0] is not None
+
+
+def test_a_halt_still_ends_the_run_when_resume_is_off(setup):
+    bot, client, exchange, journal, clock = setup
+    bot.s.risk.resume_next_day = False
+    bot.s.risk.max_daily_loss_usd = D(5)
+    bot.s.risk.loss_check_passes = 1
+    bot.s.runtime.refresh_seconds = 0
+    bot.s.runtime.websocket_guard = False
+
+    async def no_scan():
+        bot._last_select = clock.t
+
+    bot.select_markets = no_scan
+    run(bot.step())
+    exchange._cash -= D(10)
+    run(bot.run(max_steps=50))
+    assert bot.halted
+    assert journal.rows("SELECT COUNT(*) FROM snapshots")[0][0] == 2
+
+
+def test_a_slow_rescan_does_not_stop_the_quote_loop(setup):
+    """A rescan takes ~45 s live; the loop kept quoting meanwhile only since 2026-11-09."""
+    bot, client, exchange, journal, clock = setup
+    bot.s.runtime.refresh_seconds = 0
+    bot.s.runtime.websocket_guard = False
+    started = []
+
+    async def slow_scan():
+        started.append(clock.t)
+        bot._last_select = clock.t
+        await asyncio.sleep(3600)
+
+    bot.select_markets = slow_scan
+    run(bot.run(max_steps=4))
+    assert len(started) == 1  # one rescan at a time
+    assert journal.rows("SELECT COUNT(*) FROM snapshots")[0][0] == 4
+    assert bot._scan_task.cancelled()
+
+
+def test_the_journal_logs_the_uncapped_rule_next_to_the_estimate(setup):
+    bot, client, exchange, journal, clock = setup
+    client.books[YES] = book(bids=(("0.49", 5),), asks=(("0.51", 5),))  # nobody else in the band
+    run(bot.step())
+    est, rule = journal.rows("SELECT est_daily, formula_daily FROM snapshots")[0]
+    assert est == pytest.approx(5.0)  # capped at half the $10 pool
+    assert rule == pytest.approx(10.0)

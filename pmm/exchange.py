@@ -23,6 +23,20 @@ from pmm.rewards import overlay_orders
 log = logging.getLogger(__name__)
 BASE_UNITS = Decimal(10) ** 6  # pUSD and outcome tokens have 6 decimals
 BOOK_BATCH = 100  # POST /books accepted 500 ids per request in real-server tests (Oct 2026)
+TRADE_OVERLAP_SECONDS = 900.0  # each fill-feed read reaches this far behind the newest trade seen
+MAX_TRADES_PER_READ = 1000
+
+
+def is_v2_asset(asset_id: str, fallback: bool = False) -> bool:
+    """Whether an asset is a Polymarket V2 position id (it has its own balance endpoint).
+
+    Read from the id itself, as the SDK does: the scan's market listing doesn't say.
+    """
+    try:
+        from polymarket._internal.protocol import is_v2_position_id
+    except ImportError:  # pragma: no cover - pinned SDK has it (tests/test_sdk_contract.py)
+        return fallback
+    return is_v2_position_id(asset_id)
 
 
 def book_from_sdk(ob: Any) -> Book:
@@ -74,7 +88,10 @@ class LiveExchange:
         self._heartbeat_id = ""
         self._merges_disabled = False
         self._since = time.time()
+        self._newest_trade = self._since
         self._seen_trades: set[str] = set()
+        self.reward_assets: set[str] = set()  # tokens rewards were paid in
+        self._warned_reward_asset = False
 
     @classmethod
     async def connect(cls, secrets: Secrets) -> LiveExchange:
@@ -144,7 +161,7 @@ class LiveExchange:
         return Decimal(result.balance) / BASE_UNITS
 
     async def inventory(self, market: MarketInfo) -> Inventory:
-        asset_type = "CONDITIONAL-V2" if market.v2 else "CONDITIONAL"
+        asset_type = "CONDITIONAL-V2" if is_v2_asset(market.yes_asset, market.v2) else "CONDITIONAL"
         yes = await self.client.get_balance_allowance(asset_type=asset_type, asset_id=market.yes_asset)
         no = await self.client.get_balance_allowance(asset_type=asset_type, asset_id=market.no_asset)
         return Inventory(Decimal(yes.balance) / BASE_UNITS, Decimal(no.balance) / BASE_UNITS)
@@ -168,7 +185,31 @@ class LiveExchange:
         except PolymarketError as error:
             log.warning("merge failed for %s: %s", market.condition_id, error)
             return ZERO
+        await self._refresh_balances(market)
         return pairs
+
+    async def _refresh_balances(self, market: MarketInfo) -> None:
+        """Ask Polymarket to re-read our balances from the chain after a merge.
+
+        The order server keeps its own copy of each balance; after an on-chain merge it
+        could still show the merged shares, and sells of them would be refused. The SDK
+        does the same refresh after approvals, through the same internal request.
+        """
+        try:
+            from polymarket._internal.actions.account import build_update_balance_allowance_request
+            from polymarket._internal.wallet import signature_type_for
+
+            ctx = self.client._ctx
+            signature_type = signature_type_for(ctx.wallet_type)
+            conditional = "CONDITIONAL-V2" if is_v2_asset(market.yes_asset, market.v2) else "CONDITIONAL"
+            targets = [("COLLATERAL", None), (conditional, market.yes_asset), (conditional, market.no_asset)]
+            for asset_type, asset_id in targets:
+                path, params = build_update_balance_allowance_request(
+                    asset_type=asset_type, asset_id=asset_id, signature_type=signature_type
+                )
+                await ctx.secure_clob.get_bytes(path, params=params)
+        except Exception as error:
+            log.warning("balance refresh after a merge failed (balances may lag a few minutes): %s", error)
 
     async def heartbeat(self) -> None:
         """Dead-man switch: if no heartbeat reaches Polymarket for ~10 s, it cancels
@@ -207,19 +248,48 @@ class LiveExchange:
         """Our maker fills since the last call: (asset id, side, price, shares, ts).
 
         Read from the account's trade history, so a fill is priced at the order that really
-        filled, also when it settles after a requote.
+        filled, also when it settles after a requote. Every page since shortly before the
+        newest trade seen is read (only the first page was before: fine for one market, not
+        for a busy account).
         """
-        page = await self.client.list_account_trades().first_page()
+        after = max(self._since, self._newest_trade - TRADE_OVERLAP_SECONDS)
+        trades = []
+        async for trade in self.client.list_account_trades(after=str(int(after))).iter_items():
+            trades.append(trade)
+            if len(trades) >= MAX_TRADES_PER_READ:
+                break
+        if trades:
+            newest = max(t.matched_at.timestamp() for t in trades)
+            self._newest_trade = max(self._newest_trade, min(newest, time.time()))
         wallet = str(self.client.wallet).lower()
-        return parse_maker_fills(page.items, wallet, self._since, self._seen_trades)
+        return parse_maker_fills(trades, wallet, self._since, self._seen_trades)
 
     async def earnings(self, date: str) -> dict[str, Decimal]:
         """Liquidity rewards paid for one UTC day (YYYY-MM-DD), per market."""
         totals: dict[str, Decimal] = {}
+        collateral = self.collateral_token()
         async for row in self.client.list_user_earnings_for_day(date=date).iter_items():
             key = str(row.condition_id)
             totals[key] = totals.get(key, ZERO) + Decimal(row.earnings)
+            asset = str(getattr(row, "asset_address", "") or "").lower()
+            if asset:
+                self.reward_assets.add(asset)
+            if asset and collateral and asset != collateral and not self._warned_reward_asset:
+                self._warned_reward_asset = True
+                log.warning(
+                    "rewards are paid in token %s, not in the trading cash (%s): the bot can't "
+                    "trade with them until they are converted on polymarket.com",
+                    asset,
+                    collateral,
+                )
         return totals
+
+    def collateral_token(self) -> str:
+        """Address of the token the bot trades with (pUSD), lower case; "" if unknown."""
+        try:
+            return str(self.client._ctx.environment_config.collateral_token).lower()
+        except AttributeError:
+            return ""
 
     async def close(self) -> None:
         await self.client.close()

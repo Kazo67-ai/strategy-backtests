@@ -117,6 +117,8 @@ class Bot:
         self._last_rewards = float("-inf")
         self._held_value = ZERO  # value of held shares at the last pass, for the cash cap
         self._errors = 0
+        self._scan_task: asyncio.Task | None = None  # a rescan running beside the quote loop
+        self._fill_feed_failing = False
         self.smoother = RewardSmoother(settings.selection.smooth_scans)
         self._pause_log: dict[str, deque[tuple[float, bool]]] = {}  # per pass: (ts, paused)
         # per pass while quoting both sides: (ts, live reward estimate $/day), for rescans
@@ -385,6 +387,7 @@ class Bot:
                         est_daily=0.0,
                         yes=float(inventories[cid].yes),
                         no=float(inventories[cid].no),
+                        formula_daily=0.0,
                     )
                 continue
             assert book is not None and mid is not None
@@ -505,10 +508,15 @@ class Bot:
         if drain is None:
             return None
         try:
-            return await drain()
+            fills = await drain()
         except Exception as error:
-            log.debug("exact fill feed failed, inferring from balances: %s", error)
+            # once per failure streak: fills are then inferred from balance changes
+            level = logging.DEBUG if self._fill_feed_failing else logging.WARNING
+            log.log(level, "fill feed failed, inferring fills from balances: %s", error)
+            self._fill_feed_failing = True
             return None
+        self._fill_feed_failing = False
+        return fills
 
     def _journal_exact_fills(
         self, fills: list[tuple[str, str, Decimal, Decimal, float]], mids: dict[str, Decimal]
@@ -711,6 +719,10 @@ class Bot:
         mine = side_scores(((o.asset_id, o.side, o.price, o.size) for o in resting), market, mid)
         others = competitor_scores(book, market, mid)  # the book is already without our orders
         share = estimated_share(mine, others, float(mid))
+        # The published rule without the planning cap (alone = the whole pool): with the
+        # capped figure, the live payout tells apart "the cap is too careful" from "the rule
+        # as we read it is wrong" (research/minute_report.py found pools empty for hours).
+        formula = estimated_share(mine, others, float(mid), max_share=1.0)
         bids = [
             o.price if o.asset_id == market.yes_asset else ONE - o.price
             for o in resting
@@ -736,6 +748,7 @@ class Bot:
             est_daily=share * float(market.daily_rate),
             yes=float(inv.yes),
             no=float(inv.no),
+            formula_daily=formula * float(market.daily_rate),
         )
 
     # --- housekeeping --------------------------------------------------------------
@@ -928,6 +941,36 @@ class Bot:
 
     # --- main ----------------------------------------------------------------------
 
+    async def _rescan(self) -> None:
+        """A rescan beside the quote loop: it takes ~45 s (mostly the trade replay), during
+        which the loop used to stop requoting and selling."""
+        try:
+            await self.select_markets()
+        except Exception:
+            log.exception("market rescan failed, keeping current markets")
+
+    async def _wait_out_halt(self) -> bool:
+        """After the daily loss limit: no orders until 00:00 UTC, then carry on.
+
+        The halt used to end the process, so an unattended run stayed off until someone
+        restarted it. Returns False if a STOP file ends the wait.
+        """
+        day = self.now().astimezone(UTC).date()
+        log.error("no orders until 00:00 UTC; the bot carries on then (STOP file or Ctrl+C to quit now)")
+        self.resting.clear()
+        self.quoted_mid.clear()
+        while self.now().astimezone(UTC).date() == day:
+            if self.risk.stop_requested():
+                log.info("STOP file found, shutting down")
+                return False
+            await self.record_rewards()
+            await asyncio.sleep(max(self.s.runtime.refresh_seconds, 0))
+        self.halted = False
+        self.risk.clear_halt()
+        self.journal.event("resume_after_halt", None, "")
+        log.warning("new UTC day: quoting again after yesterday's loss-limit halt")
+        return True
+
     async def run(self, max_steps: int | None = None) -> None:
         tasks = []
         if self.ex.live:
@@ -939,7 +982,9 @@ class Bot:
             tasks.append(asyncio.create_task(self.guard_loop()))
         steps = 0
         try:
-            while not self.halted:
+            while True:
+                if self.halted and not (self.s.risk.resume_next_day and await self._wait_out_halt()):
+                    break
                 if self.risk.stop_requested():
                     log.info("STOP file found, shutting down")
                     break
@@ -949,8 +994,12 @@ class Bot:
                     if sel.snipe_enabled
                     else sel.reselect_minutes
                 )
-                if self.clock() - self._last_select >= every * 60:
-                    await self.select_markets()
+                scanning = self._scan_task is not None and not self._scan_task.done()
+                if self.clock() - self._last_select >= every * 60 and not scanning:
+                    if self.markets or self.exiting:
+                        self._scan_task = asyncio.create_task(self._rescan())
+                    else:  # nothing to quote yet: wait for the scan
+                        await self.select_markets()
                 try:
                     await self.step()
                     self._errors = 0
@@ -977,6 +1026,8 @@ class Bot:
                 await asyncio.sleep(self.s.runtime.refresh_seconds)
         finally:
             self.stopping = True
+            if self._scan_task is not None:
+                tasks.append(self._scan_task)
             for task in tasks:
                 task.cancel()
             with contextlib.suppress(Exception):

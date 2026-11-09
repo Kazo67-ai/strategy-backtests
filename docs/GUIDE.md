@@ -333,7 +333,7 @@ only after at least four weeks of `pmm report` showing paid rewards larger than 
 | One-sided fills piling up | Inventory skew, per-market and total exposure caps; held shares are offered back first |
 | Bot crash, sleep, lost internet | Heartbeat dead-man switch: Polymarket cancels all orders after ~10 s of silence |
 | Market resolves while you hold it | No quoting within 72 h of the end date; markets that moved >10¢ in 24 h skipped |
-| A bad day | Daily loss limit ($10 by default) stops the bot and cancels everything |
+| A bad day | Daily loss limit ($10 by default, $5 in `config.small.toml`) cancels everything; no orders until 00:00 UTC, then it carries on (`resume_next_day`) |
 | Fast markets (crypto up/down, live sports) | Excluded by keyword; professional latency wins there |
 | Disputed or ambiguous resolution (UMA oracle) | Read the rules of every market you quote; avoid vague wording |
 | Platform or contract risk | Only deposit what you can lose; withdraw profits occasionally |

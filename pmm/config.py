@@ -217,6 +217,8 @@ class RiskSettings:
     # runs that stayed, the market was worth staying in at every window measured (+$5.77 over
     # 15 min, +$15.36 over 6 h after 38-58 first fills), the rewards beating the later fills.
     burn_after_fill_hours: float = 0.0
+    # After the daily loss limit: wait for 00:00 UTC and carry on (false = end the process)
+    resume_next_day: bool = True
     stop_file: str = "STOP"
     blackouts: list[Blackout] = field(default_factory=list)
 

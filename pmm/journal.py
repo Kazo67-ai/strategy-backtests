@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS markets (
 );
 CREATE TABLE IF NOT EXISTS snapshots (
     ts REAL, condition_id TEXT, mid REAL, best_bid REAL, best_ask REAL,
-    bid REAL, ask REAL, est_share REAL, est_daily REAL, yes REAL, no REAL
+    bid REAL, ask REAL, est_share REAL, est_daily REAL, yes REAL, no REAL, formula_daily REAL
 );
 CREATE INDEX IF NOT EXISTS snapshots_market_ts ON snapshots (condition_id, ts);
 CREATE TABLE IF NOT EXISTS fills (
@@ -42,6 +42,9 @@ class Journal:
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(str(path))
         self.db.executescript(SCHEMA)
+        columns = {row[1] for row in self.db.execute("PRAGMA table_info(snapshots)")}
+        if "formula_daily" not in columns:  # journals written before 2026-11-09
+            self.db.execute("ALTER TABLE snapshots ADD COLUMN formula_daily REAL")
 
     def close(self) -> None:
         self.db.commit()
@@ -61,10 +64,15 @@ class Journal:
             ),
         )
 
+    SNAPSHOT_COLUMNS = (
+        "mid", "best_bid", "best_ask", "bid", "ask", "est_share", "est_daily", "yes", "no", "formula_daily"
+    )  # fmt: skip
+
     def snapshot(self, ts: float, condition_id: str, **values: float | None) -> None:
-        cols = ("mid", "best_bid", "best_ask", "bid", "ask", "est_share", "est_daily", "yes", "no")
+        cols = self.SNAPSHOT_COLUMNS
+        marks = ", ".join("?" * (len(cols) + 2))
         self.db.execute(
-            "INSERT INTO snapshots VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            f"INSERT INTO snapshots (ts, condition_id, {', '.join(cols)}) VALUES ({marks})",
             (ts, condition_id, *(values.get(c) for c in cols)),
         )
 
