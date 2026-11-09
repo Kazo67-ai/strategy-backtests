@@ -1011,6 +1011,19 @@ The same five configs as the night test, in `data/6h2/<name>/`, with the side sc
   - Trading −$2.2 to −$3.3 per run, mostly open positions at 06:00 (20 YES Lagarde ballot 0.19 → ~0.115) and the US gas
     round trip (YES 0.53 → sold 0.47).
 
+### Checking the reward estimate without money (2026-11-09, user request)
+
+- Public reward payouts (`list_activity(type=REWARD)`, any wallet) are real but not split by market.
+- 24 maker wallets from the 71 markets our runs quoted (mostly 20-share fills): median **$0.16 per traded market per
+  day**, best $4.64; our paper bot estimates $15–20/day from one market. Rewards don't need fills, so wallets quote
+  more markets than they trade in: $0.16 is if anything an upper bound for a typical market.
+- `research/real_share_check.py` tried to pin payouts to markets via wallets that traded in only one reward market.
+  It fails: two such wallets were paid 3.5–3.7× their one market's whole pool, so they earn where they never trade.
+  One consistent cluster: 12 wallets with identical ~204-share fills in "Jensen Huang divorce" ($50/day) earn ~2% of
+  the pool each; at 20 shares that is ~$0.10/day, close to the model's ~0% for that market.
+- Conclusion: no money-free way to measure our own payout. The estimate is likely optimistic; the live account's own
+  daily earnings (journaled by `record_rewards`, shown by `pmm report`) are the calibration.
+
 ## 7. Next steps (in order)
 
 1. **Runs I–L (§6):** S1 and the other fixes are implemented, plus the side scanner.
