@@ -991,6 +991,25 @@ The same five configs as the night test, in `data/6h2/<name>/`, with the side sc
 - **Live-path check before the user's $40 live demo:** all 18 SDK calls of `LiveExchange` and the fields they read exist
   in polymarket-client 0.14 (no live tests exist; no orders can be sent from the cloud). Every ERROR in 35 recent logs
   was a network error (98 `TransportError`s, never more than 2 in a row), all recovered.
+- **Final, 13:13 → 06:00 UTC** (segment ends valued at the last tight-book price; the four originals lost 18:21–19:13
+  and 22:21–22:35 to the two false halts, realized40 started 17:10 and lost 22:21–22:35):
+
+  | Run | 13–18 | 18–00 | 00–06 | Total | Common 17:10–06:00 | Switches since 17:10 |
+  |---|---|---|---|---|---|---|
+  | all40 | +2.94 | +2.26 | +6.44 | **+11.64** | +9.95 | 27 |
+  | nostream40 | +2.92 | +2.49 | +6.45 | **+11.86** | +10.17 | 26 |
+  | all30 | +2.94 | +2.61 | +6.58 | **+12.12** | +10.41 | 23 |
+  | noedge40 | +2.93 | +2.42 | +9.79 | **+15.13** | +13.43 | 30 |
+  | realized40 | — | +2.76 | +6.53 | **+10.91** (from 17:10) | +10.91 | 43 |
+
+  - Night (00–06) paid most: $7.6–11.9 of estimated rewards per run, against $2.9 in the afternoon.
+  - No edge quoting won overnight (+$4.57 rewards, −$1.08 trading vs all40), the opposite of Friday afternoon
+    (r5: edge better by $1.55). Undecided; maybe edge by day, closer at night.
+  - realized40: +$0.96 over all40 on the common window, about half of it the 52 min all40 lost to the 18:21 false
+    halt; it switched markets more (43 vs 27), not less. Not shown to help yet.
+  - €30 vs €40 and the live-stream block: no meaningful difference this run.
+  - Trading −$2.2 to −$3.3 per run, mostly open positions at 06:00 (20 YES Lagarde ballot 0.19 → ~0.115) and the US gas
+    round trip (YES 0.53 → sold 0.47).
 
 ## 7. Next steps (in order)
 
