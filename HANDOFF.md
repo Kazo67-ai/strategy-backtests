@@ -1,124 +1,190 @@
-# HANDOFF: Polymarket market maker (~€100), state as of 2026-11-05 15:00 UTC
+# HANDOFF: Polymarket market maker, state as of 2026-11-09 19:00 UTC
 
-Read this first. It supersedes `research/BRIEFING.md` (written at 02:00 UTC the same day).
-Details live in the files linked below.
+Read this first. It supersedes `research/BRIEFING.md`. §0 is the status at a glance, §4 is how the bot works today,
+§6 is the full chronological log of every paper test, §7 is what to do next. Details live in the files linked below.
+
+## 0. Status at a glance
+
+- **What exists:** a working Polymarket liquidity-reward market maker (`pmm`), paper and live modes, 166 offline tests,
+  lint clean, CI green on Python 3.11 and 3.13. Small-account settings: `config.small.toml` (€40 / $43, one market).
+- **Paper results on Polymarket's real books** (estimated rewards + trading P&L from real prints; §6 has every run):
+
+  | Test | Window | Recommended setup (all fixes, €40) | Best variant |
+  |---|---|---|---|
+  | r5 | Fri 2026-11-06 13:41–18:41 UTC (5 h) | **+$5.84** (rewards $4.75, trading +$1.09) | same |
+  | r6 | Sun 2026-11-08 13:13 → Mon 06:00 UTC (17 h) | **+$11.64** (rewards $13.86, trading −$2.22) | no edge quoting +$15.13 |
+
+  The trading side is measured against real markets. **The reward side is the bot's own estimate and has never been
+  checked against a real payout.**
+- **The open question is the real payout.** Evidence so far (§6, last three subsections):
+  - real maker wallets in the same markets are paid a median **$0.16 per traded market per day** (best $4.64);
+  - our paper bot estimates **$15–20/day from one market**;
+  - the 24 h minute sampler (4 h interim) says that by Polymarket's *published* formula and the real books, a
+    one-market bot would earn **$40–70/day**, because many $30–40/day pools have nobody in the band for hours.
+  - Formula and books say there is a lot of money; real makers get little. Something in Polymarket's actual scoring
+    is not in the published rules or in our reading of the book. Prime suspect: the undocumented
+    "size-cutoff-adjusted midpoint", which could put our near-edge quotes outside the band so they score zero.
+- **The only exact test is a live run** on the user's own machine (§7 step 2). The live bot already logs whether each
+  order scores (`check_scoring`, every 5 min) and the real daily payout per market (`record_rewards`), and
+  `pmm report` shows paid vs estimated per market.
+- **Running now:** `research/minute_sampler.py` until 2026-11-10 14:52 UTC → `research/data/minute.sqlite`
+  (gitignored, local to the container). Then run `python research/minute_report.py` and report the result (§7 step 3).
+- **PR #2** (75 commits, everything since PR #1) is open, mergeable and green; the user is merging it on 2026-11-09.
 
 ## 1. The user and the goal
 
-- Bankroll about €100 (~$110). Lives outside the EU; the exact country has not been given.
+- Bankroll about €100 (~$110); the first live test will use **€40 (~$43)**. Uses EUR; lives outside the US (the
+  exact country has not been given; `pmm check` verifies the geoblock on their machine).
 - Goal: average about **$2/day net, consistently**. More is a bonus.
-- Not a programmer. Wants plain explanations, a recommendation rather than a list of options, and honest numbers.
-- Credit-constrained: keep work lean, and spawn agents only when asked.
+- Not a programmer. Wants plain explanations, a recommendation rather than a list of options, honest numbers, and
+  short updates (for long runs: every 4 h, with quiet 2-hourly keepalive checks in between).
+- Credit-constrained: keep work lean, spawn agents only when asked.
 - Wants claims **tested on real data before they are implemented**. Paper and replay tests use Polymarket's real
   servers, never synthetic markets.
-- The bot was built to answer the video youtube.com/watch?v=CTUqmUHvd2Y. In it, Claude built a weather
-  market-making bot with $103: +$13, +$22, then four losing days, −$21.50 in a week. Their takeaway: "a bot is only as
-  smart as its strategy".
+- Origin: the video youtube.com/watch?v=CTUqmUHvd2Y (Claude's weather market-making bot with $103: +$13, +$22, then
+  four losing days, −$21.50 in a week; "a bot is only as smart as its strategy").
 
 ## 2. Repository state
 
 - Repo `Kazo67-ai/strategy-backtests`. The old backtest code was deleted and stays in git history.
-- PR #1 is merged into `main` and contains everything up to commit b433e92 (version B, see §5).
-- Branch `claude/serene-goldberg-h7f9yz` was restarted from `main` after the merge. It holds one new, unmerged commit:
-  - **56ae763** "Guard fires relative to our quote distance, not a fixed 3c". No PR is open for it yet.
-- Tests: `python -m pytest -q`, 109 passing. Lint: `ruff check pmm tests && ruff format --check pmm tests`.
+- PR #1 (merged into `main`, up to b433e92) held the first working bot.
+- Branch `claude/serene-goldberg-h7f9yz` → **PR #2**, 75 commits on top of `main` (latest fd5e46c + this handoff).
+  Everything in §4 is in it.
+- Tests: `python -m pytest -q` (166 pass). Lint: `ruff check pmm tests && ruff format --check pmm tests`.
   CI (`.github/workflows/tests.yml`) runs both on Python 3.11 and 3.13.
-- Commit as `Claude <noreply@anthropic.com>`; a stop hook flags any other identity. When merging agent branches,
-  squash them.
+- Commit as `Claude <noreply@anthropic.com>`; a stop hook flags any other identity. Squash agent branches when merging.
+- `data/` and `research/data/` are gitignored: paper journals and sampler databases stay in the container.
 
 ## 3. Environment (cloud container) and hard rules
 
-- This container's IP is **US/OH**, and `polymarket.com/api/geoblock` returns blocked=true.
-  - **Never place orders, approvals, merges or other transactions from here.**
-  - Public data and logged-in **read-only** calls work.
-- Allowed hosts:
-  - polymarket.com, help.polymarket.com, docs.polymarket.com;
-  - clob., gamma-api., data-api., ws-subscriptions-clob., relayer-v2. (all .polymarket.com);
-  - polygon.drpc.org;
-  - PyPI.
+- The container's IP is **US/OH**; `polymarket.com/api/geoblock` returns blocked=true.
+  - **Never place orders, approvals, merges or other transactions from here.** Public data and logged-in
+    read-only calls work.
+  - Live trading happens only on the user's computer in an allowed country. Never suggest a VPN.
+- Reachable hosts: polymarket.com, clob., gamma-api., data-api., ws-subscriptions-clob., relayer-v2.
+  (all .polymarket.com), polygon.drpc.org, PyPI. **docs.polymarket.com does not resolve any more (2026-11-09)**: the
+  user would have to allow it in the environment's network settings to re-read the reward docs.
 - Python venv with the SDK: `/tmp/claude-0/-home-user-strategy-backtests/c7c414a5-42ee-519e-b7d9-98517ee5c09a/scratchpad/venv/bin/python`.
-  - It is gone in a new container. Recreate it with `pip install -e ".[dev]" ruff`.
-  - The official SDK is `polymarket-client` 0.14 (import `polymarket`), pinned below 0.15. The older py-clob-client
-    packages are deprecated.
+  It is gone in a new container: recreate with `pip install -e ".[dev]" ruff`. SDK: `polymarket-client` 0.14
+  (import `polymarket`), pinned below 0.15.
+- **Polymarket Data API v1 is retired**: use `https://data-api.polymarket.com/v2/...` (`/v2/trades?condition_id=…&
+  taker_only=true|false`, `/v2/value?user=…`).
 - The user's keys go only in `.env` on **their own machine**. Never ask for keys in chat.
-- Live trading must happen from the user's computer in an allowed country. Never suggest a VPN to get around a block.
+- **Long runs in this container:**
+  - background tool calls are killed after 30 min unless given an explicit `timeout`, at most 2 h, so long waits are
+    chained 2 h sleeps;
+  - start bots detached: `setsid nohup timeout <s> $VENV -m pmm --config <run>/config.toml run > <run>/paper-run.log 2>&1 < /dev/null &`;
+  - **container restarts kill every process**, and paper accounts live in memory, so a restart means relaunching
+    as a new "segment" (fresh account) and adding segments up in the analysis. Positions held at a restart are
+    counted at their mark then;
+  - a run halted by the daily loss limit exits; relaunching it the same UTC day skips the limit. Only relaunch
+    after 00:00 UTC, or when the halt was a proven bug.
+  - The scratchpad scripts used for runs (`r5_launch.sh`, `r6_launch.sh`, `r6_status.py`, `r6_periods.py`,
+    `robust_end.py`, `small_multi.py`, `sampler_keepalive.sh`, `pick_vs_live.py`, `scan_jitter.py`, `wide_study.py`)
+    are not in the repo and vanish with the container. Each is under 100 lines and described where it was used in §6.
 
-## 4. What the bot does (package `pmm`; full explanation in docs/GUIDE.md and docs/STRATEGY.md)
+## 4. What the bot does today (package `pmm`; docs/GUIDE.md and docs/STRATEGY.md explain the ideas)
 
-Income comes mainly from Polymarket **liquidity rewards**: daily pools paid for resting orders near the midpoint,
-whether or not they fill. Every order is post-only, two-sided, cash-only (BUY YES + BUY NO).
+Income comes from Polymarket **liquidity rewards**: daily pools paid for resting orders near the midpoint, whether or
+not they fill. Every order is post-only, two-sided and cash-only (BUY YES + BUY NO); held shares are sold back.
 
-### Market selection (selector.py)
+### Market selection (`selector.py`, `bot.select_markets`)
 
-The bot rescans every 10 minutes:
-
-1. **Gather.** Take the top 3,000 reward markets by pool, plus the newest 200 by `created_at` and by `start_date`.
+Every 10 minutes (`snipe_reselect_minutes`; `reselect_minutes` = 60 without sniping):
+1. **Gather** the top 3,000 reward markets by pool plus the newest 200 by `created_at` and `start_date`.
 2. **Prefilter** out:
-   - keyword excludes: crypto up/down, sports vs/O/U, temperature, AI "released by/on/between", "release by",
-     " eliminated ", " debut ";
-   - markets ending within 72h;
-   - questions naming a date that is past or within 72h;
-   - a 24h move over 10¢;
-   - prices outside 10–90¢.
-3. **Price.** Fetch books for 150 established markets plus 30 new pools. Compute our quotes, the capital they lock,
-   and our share via the official scoring formula. The share is capped at 50% when nobody else quotes.
-4. **Reject:**
-   - books wider than 3× the band, except new pools;
-   - markets that don't fit the cash;
-   - estimated reward under $0.25/day.
-5. **Replay.** Take the top 10 established markets plus the top 10 new pools. Replay their last 7 days of real trades
-   at bands 0.4 and 0.6 (0.4 needs at least 25 prints over at least 5 days).
-   - The closest band wins unless a wider one nets more than $0.25/day more.
-   - Markets with no trades are charged a $0.25/day prior.
-6. **Smooth** reward estimates with the median of the last 3 scans.
-7. **Choose:**
-   - pinned markets first, then at most **1 new pool** (pool under 6h old, inventory capped at $10), then the best by
-     net $/day per $ locked;
-   - up to **4 markets** within 80% of cash;
-   - markets already quoted get a **30% switch margin**;
-   - quote nothing unless the set's total rewards reach **$1/day**, since Polymarket pays a day only if its total
-     reaches $1.
+   - `exclude_keywords` (config.py `DEFAULT_EXCLUDES`, each group with the study that justified it): crypto up/down,
+     sports vs/O/U/spread, temperature, AI release/debut, TV eliminations, tournament rounds, announcement markets
+     (token launches, "appear at", halftime, approval ratings), charts and AI/company rankings, war news (ceasefire,
+     Houthi, Putin, Israel x Iran, Ben Gurion, Hezbollah, "military action", Lebanon, Hamas, airstrike, invasion),
+     quarterly earnings and comp sales;
+   - tags `sports`, `esports`;
+   - markets ending within 72 h; questions naming a date that is past or within 72 h;
+   - a 24 h move over 10¢; prices outside 10–90¢.
+3. **Price** 150 established books plus up to 30 new pools: our quotes, the cash they lock, and our share by the
+   official formula (`rewards.py`), capped at 50% when nobody else is in the band.
+4. **Reject**: books wider than 3× the band (except new pools); markets with no price (never traded and others'
+   spread over 20¢); markets that don't fit the cash; under $0.25/day; optional `max_share`, `min_share`,
+   `min_volume_24h`, `max_others_spread` (all off by default).
+5. **Replay** the top 10 candidates' last 7 days of real trades at bands 0.4 and 0.6 (0.4 needs ≥ 25 prints over ≥ 5
+   days); the closer band wins unless a wider one nets $0.25/day more; no trades → $0.25/day charge.
+6. **Smooth** estimates (median of the last 3 scans), **cap at what the market paid while we quoted it**
+   (`realized_hours` = 3, the mean live estimate over two-sided quoting), and **discount by quoting time** (own pause
+   history, or a 0.4 prior for uncontested markets).
+7. **Exclude**: markets paused over half of the last 30 min ("stuck"), with their event's siblings, for 60 min
+   (doubling on repeats, max 12 h; survives restarts); markets of an event already quoted (`max_markets_per_event` 1).
+8. **Choose**: pinned first; a new-pool slot only when there are slots to spare; best net $/day per $ locked; up to
+   `max_markets` within the cash after the reserve; quoted markets get a 30% switch margin; nothing unless the set
+   reaches $1/day (Polymarket pays a day only if the total reaches $1).
 
-### Quoting and risk (quoting.py, bot.py, risk.py)
+### Quoting (`quoting.py`, `bot.step`)
 
-- Every 10s: requote to the size-filtered midpoint at the market's band. Held shares are offered back first, quotes
-  skew against inventory, and YES+NO pairs are merged every 10 minutes.
-- **Heartbeat dead-man switch**: if the bot goes silent, Polymarket cancels all its orders within about 10s.
-- **WebSocket guard** (since 56ae763): pulls quotes when the mid moves 70% of the way to our nearest order (at least
-  1 tick, at most 3¢). The next pass requotes; cooldowns come only from the volatility check.
-- **Volatility cooldown**: a 3¢ range within 120s pauses the market for 600s.
-- **Limits**: daily loss $10, $30 per market, $60 total exposure.
-- **Restarts**: leftover positions are adopted and unwound.
-- Paper mode fills from real trade prints at or through our price (`fills.py`). The SQLite journal feeds
-  `pmm report`, which shows markouts.
-- CLI: `check`, `scan`, `costs`, `run [--live]`, `report [--paper]`, `sim`, `setup-approvals`, `cancel-all`, `merge`.
+- Every 10 s, around the size-adjusted midpoint of the *others'* book (our own orders are stripped).
+- Band position 0.6 of the reward band (0.4 with enough trade history); **alone in the band → 0.85** (edge quoting:
+  same share, fewer fills). Quotes are clamped strictly inside the band after tick rounding and never through the
+  touch midpoint.
+- Size = the market's reward minimum (20 shares in most markets). Held shares are offered back first; quotes skew
+  against inventory; per-market and total inventory caps stop new buys; YES+NO pairs merge every 10 min.
 
-## 5. Verified findings (real data; sources in research/)
+### Risk (`risk.py`, `bot.py`)
 
-- **Reward rules**, from the docs and the help center:
-  - S = ((v−s)/v)² × size;
-  - Q_min = max(min(Q1,Q2), max(Q1,Q2)/3) for mids in 10–90¢, two-sided only outside that range;
-  - sampled once a minute at a random offset, paid daily at midnight UTC in **USDC.e**;
-  - **the $1 minimum is per day across all markets**;
-  - no per-maker cap is documented.
-- **Costs**:
-  - fees are about $0 (post-only, and most reward markets are fee-free);
-  - fixed costs about $0.03/day;
-  - **adverse selection dominates**: AI-release markets lost $37–280/day, busy weather and moving politics about
-    −$6/day, calm markets −$0.2 to −$1.6/day, slow macro flat to positive.
-- **Band 0.4 vs 0.6**, verified out of sample (research/OPTIMIZATIONS.md §5): +$16.27 vs +$6.64/day over 30 markets
-  with strict fills, and +$3.59 vs +$0.80 on 24 unseen markets. 0.3 fails.
-- **Market filters**:
-  - books wider than 3× the band trade 7× worse;
-  - weather losses track local observation hours, not forecast releases.
-- **New pools**: a ≥30% share in 71% of pools under 6h old vs 11% at 6–24h. Their trading losses are still
-  **unmeasured**.
-- **Best established markets** (research/BEST_MARKETS.md, 02:22 UTC): Shas and UTJ in the next Israeli government,
-  Brazil 2026 inflation, the weekly Bab el-Mandeb ships market, DICK'S Q3 comps.
-  - About 4 markets plausibly net $1–2/day each; a diversified four is about $1.5–2.5/day after a haircut.
-  - Confidence is low to moderate, and estimates swing a lot between scans.
-- **Dead ends at €100**: extreme-price markets, taker-delay sports, RFQ/combos, builder codes, crypto TWAP rewards.
-  Sponsored and holding rewards are worth cents.
+- **WebSocket guard**: pulls quotes when the mid covers 70% of the way to our nearest order (≥ 1 tick, ≤ 3¢). Paper
+  mode first fills what the live top of book traded through (`cross_top`).
+- **Volatility pause**: a 3¢ range within 120 s, confirmed on the next pass, pauses 600 s.
+- **Pause exits** (`exit_during_pause`): while paused, held shares stay offered at the cheapest other seller's price,
+  never below it.
+- **Daily loss limit** (`max_daily_loss_usd`, $5 in `config.small.toml`): judged on the median of 6 readings; held
+  shares are valued at the touch midpoint while the book is ≤ 10¢ wide, else the last tight midpoint clamped into
+  the others' bid/ask (`bot._mark`; never the book's `last_trade_price`, which is market-wide). A halt cancels all
+  orders and **exits the process**; restart after 00:00 UTC.
+- Optional `quiet_hours_utc` and scheduled `blackouts`; `burn_after_fill_hours` (leave a market after a fill) is off.
+- Fills reported late (trade feeds lag up to 5 min) are journaled at their trade time; a late fill in a market
+  already left puts it back on the exit list.
+- **Live only**: `live = true` in the config *and* `run --live`; geoblock and closed-only checks; cancel-all at start
+  and exit (this cancels manual orders on the same account too); heartbeat dead-man switch (~10 s); positions left
+  from a previous run are adopted and sold; `check_scoring` asks Polymarket every 5 min whether each order scores;
+  `record_rewards` stores each day's real payout per market.
+- CLI: `check`, `scan`, `costs`, `run [--live]`, `report [--paper]`, `sim`, `setup-approvals`, `cancel-all`, `merge`,
+  `latency [--throwaway]`.
+
+### Key settings in `config.small.toml` (the recommended live start)
+
+€40 ($43 paper cash), 15% reserve, 1 market, $10 per-market and $20 total inventory, $5 daily loss limit,
+`alone_band_fraction` 0.85, `realized_hours` 3, `exit_during_pause` true, `max_others_spread` 0 (off), quiet hours off,
+`live = false` (set true for the live run).
+
+## 5. Verified findings (real data; sources in research/ and §6)
+
+- **Reward rules** (docs and help center, recorded in `rewards.py` and docs/GUIDE.md §4.2): S = ((v−s)/v)² × size;
+  Q_min = max(min(Q1,Q2), max(Q1,Q2)/3) inside 10–90¢, two-sided only outside; sampled once a minute at a random
+  offset, normalised per sample across the makers present, summed over the UTC day, paid at midnight in USDC.e;
+  **$1 minimum per day across all markets**; no per-maker cap documented. **Audit 2026-11-09: the code implements
+  these as documented**; each listing has exactly one active pool and `_active_rate` reads it correctly. Unknown: the
+  exact size-cutoff-adjusted midpoint, whether each order inside an aggregated level reaches the min size, payout
+  rounding.
+- **Small accounts**: every reward market needs ≥ 20 shares (1,805 of the top 3,000 need exactly 20, the rest
+  40–1,000). A two-sided 20-share quote locks ~$19. After one fill, €25–30 has too little cash left to quote anything
+  (idle for hours in paper); **€40 is the practical minimum.**
+- **Costs**: fees ≈ $0 (post-only; most reward markets are fee-free); fixed ≈ $0.03/day; **adverse selection
+  dominates**.
+- **Where fills lose** (category_study, keyword_whatif, r6): AI releases and rankings, charts, war news, earnings
+  releases, announcement markets. Each excluded group saved $4–11 over the paper runs.
+- **Holding beats stopping**: selling at market as a stop-loss would have cost $29–81 more than holding
+  (stop_study); leaving a market after a fill was worse than staying (burn_study).
+- **Time of day**: night (00–06 UTC) earned 3× the afternoon in r6; 15–18 UTC has the worst fills (hour_study), but
+  quiet hours 15–18 did not help in practice.
+- **Book width** (wide_study, all runs): others' spread < 5¢ netted −$52 over 269 market-hours; 10–15¢ +$1.42/h;
+  > 30¢ +$0.41/h. Skipping wide books (`max_others_spread` 0.30) did worst in its live comparison.
+- **Picking estimates** (pick_vs_live, r6): picks were made on $400/day of estimates that read $114/day once quoted
+  (stale 3-scan median); a single fresh look is closer (minute sampler interim).
+- **Polymarket API facts**: the order book's `last_trade_price` is the market's last trade on either token; Data API
+  v1 is retired; public `list_activity(type=REWARD)` shows any wallet's daily payout but not per market;
+  `market_competitiveness` correlates 0.78–0.92 (log) with our measured competition, ratio ~50–180, unit unknown.
+- **Real makers' payouts** (24 maker wallets from the markets our runs quoted, 7 days): median **$0.16 per traded
+  market per day**, middle half $0.10–0.30, best $4.64. Rewards don't need fills, so per *quoted* market it is lower.
+- **Band 0.4 vs 0.6**, out of sample (OPTIMIZATIONS.md §5): +$16.27 vs +$6.64/day over 30 markets; 0.3 fails.
+- **Dead ends at this size**: extreme-price markets, taker-delay sports, RFQ/combos, builder codes, crypto TWAP
+  rewards; sponsored and holding rewards are worth cents.
 
 ## 6. Paper tests so far (live books, simulated account)
 
@@ -1044,165 +1110,102 @@ The same five configs as the night test, in `data/6h2/<name>/`, with the side sc
   share by Polymarket's per-minute rule, a single look vs the following hour, a one-market bot picking on a single
   look vs on last hour's average ($/day), and our competition vs `market_competitiveness`.
   Scratchpad `sampler_keepalive.sh` relaunches it after a container restart (it appends).
+- **Interim result after 4 h (2026-11-09 14:52–18:52 UTC, 92 markets tracked, ~240 market-hours):**
+  - Many $30–40/day pools had **nobody else in the band for 40–100% of the minutes** (several US Treasury-yield
+    markets at 100%), so by the published rule a bot there gets most or all of the pool.
+  - A single look capped at 50% (the bot's convention) averaged a 22.1% share; the following hour averaged 34.6%.
+    Looks that saw an empty band (89): the next hour averaged **73.6%** — empty bands mostly stay empty. r6's
+    phantom picks came from the stale 3-scan median, not from one-minute gaps.
+  - A one-market bot under the published rule: **$69/day** picking on a single look, **$43/day** picking on last
+    hour's average (3 h of data).
+  - `market_competitiveness` vs our measured others' Q_min: log correlation 0.78 over 65 markets, median ratio 52;
+    no market we saw empty all day was rated contested by Polymarket.
+  - **Reading:** books + published formula say these pools are there for the taking, yet real makers present in the
+    same markets earn ~$0.16 per market per day. So the real scoring must differ from the published rules or from
+    our reading of the book (prime suspect: the size-cutoff-adjusted midpoint putting near-edge quotes out of the
+    band). Only a live account's `check_scoring` / payouts can settle it (§7 step 2).
 
 ## 7. Next steps (in order)
 
-1. **Runs I–L (§6):** S1 and the other fixes are implemented, plus the side scanner.
-   - Collect more scanner data on switching (section 4 of the report) before changing the 30% margin or the
-     smoothing.
-   - Background runs from the agent need an explicit `timeout` (at most 2 h), or they are killed after 30 min.
-   - PR #2 (latency test, stuck swap, dust, exact fills, review fixes, today's fixes) is open; merge it.
-   - Then build mitigations 1–2 from §7b, test-first.
-2. **User, on their own computer** (checklist in docs/GUIDE.md §3; the user already has the steps):
-   - check geoblock;
-   - fund a dedicated account;
-   - fill `.env`, then `pmm check` and `setup-approvals`;
-   - paper-run for a few days;
-   - **go live with €20–30 on 1 market** and compare real payouts with `pmm report`.
-3. **Small builds the user has agreed to in principle:**
-   - log Polymarket's real reward share (`SecureClient.get_reward_percentages`) next to our estimate in live mode;
-   - in `sim.replay_trades`, make the guard relative too, so replays match the bot (it still uses a fixed
-     `guard_move`).
-4. **Open items** (docs/STRATEGY.md §4.2):
-   - O13: measure new-pool adverse selection;
-   - O15: calibrate the 50% cap against real payouts;
-   - O16: time-of-day competition sampler;
-   - O17: rescan every 5 min on Tue/Wed around 04:00 and 21:00–23:00 UTC, when new pools appear;
-   - token-aware budget fitting;
-   - a date-ladder consistency guard.
+1. **User, on their own computer, no money needed:**
+   - `git pull`, `pip install -e .`, copy `config.small.toml` to `config.toml`;
+   - `python -m pmm --config config.toml check` (geoblock, wallet, balance, approvals);
+   - optionally `python -m pmm latency --throwaway` (§7c): proves order signing and posting from their location.
+2. **Live calibration run, €40, 2–3 days** (the only way to learn the real payout):
+   - `setup-approvals`, set `live = true`, `python -m pmm --config config.toml run --live`;
+   - use an account with no other open orders (cancel-all at start); watch the first 30 min for `order rejected` /
+     `order not accepted` / `not_scoring` lines;
+   - after each 00:00 UTC: `python -m pmm --config config.toml report` → paid vs estimated per market;
+   - suggested variant to build first (not built yet): a `config.calibrate.toml` that quotes only near the band edge
+     (`band_fraction` and `band_choices` ≈ 0.85) so it almost never fills; the payout ratio then calibrates every
+     estimate at near-zero trading risk;
+   - then scale the estimator by the measured factor (or use `get_reward_percentages` live) so markets are picked
+     on real numbers.
+3. **Finish the minute sampler** (running until 2026-11-10 14:52 UTC): `python research/minute_report.py`. Report:
+   per-market day shares, single look vs next hour, one-market bot $/day (single look vs last hour), competitiveness
+   correlation. Then stop it (it stops itself) and tell the user. If the container restarted, run
+   `sampler_keepalive.sh` logic: relaunch with the remaining hours, appending to the same database.
+4. **Decisions waiting for data:**
+   - edge quoting: better on Friday afternoon (+$1.55), worse overnight (−$3.48 vs no edge). Maybe edge by day,
+     closer at night; needs more runs or the live payout data;
+   - `realized_hours`: keep (it is a cap, low risk) but unproven (+$0.96 in r6, half from a false halt);
+   - live-stream markets (Kai Cenat etc.): net positive so far, not blocked;
+   - "Trump says/insults", tweet-count, AI benchmark (Grok/Gemini scores) markets: not excluded, watch.
+5. **Known gaps:**
+   - `LiveExchange` has no automated tests; its 18 SDK calls and response fields were checked against
+     polymarket-client 0.14 by introspection (2026-11-08);
+   - `drain_fills` reads only the first page of account trades;
+   - a halt exits the process instead of sleeping until 00:00 UTC;
+   - paper accounts don't survive restarts;
+   - O13 new-pool adverse selection unmeasured; date-ladder consistency guard and token-aware budget fitting not
+     built (§7b).
 
-## 7b. Risk mitigations (the user wants these; test each on real data first, then build)
+## 7b. Risk mitigations: status
 
-Context: in uncontested markets the bot is the only maker. That is where the reward is, but it means:
-- all taker flow, including informed flow, hits our orders;
-- there is often a reason nobody quotes (hard to price, thin, news coming);
-- our own quotes partly define the midpoint we're scored against;
-- competition can arrive quickly. One estimate halved within 4 minutes.
+1. **Edge quoting when alone**: built (`alone_band_fraction` 0.85, band-edge rounding fix c9b8bda), default on.
+2. **Step back after a fill**: built as `burn_after_fill_hours`; tested worse than staying (burn_study, +$5.77 to
+   +$15.36 for staying), default off.
+3. **Total cap for uncontested markets**: not built (`config.small.toml` quotes one market, so moot for now).
+4. **Consistency checks against related markets** (bucket families, date ladders): not built; sketch in
+   research/MAKER_PLAYBOOK.md.
+5. **Verify the share live**: `check_scoring` logs `not_scoring` every 5 min and `record_rewards` journals payouts;
+   `get_reward_percentages` is not wired in yet.
 
-Already in place:
-- the 50% planning cap and 1 new-pool slot with a $10 inventory cap;
-- minimum-size orders (one bad fill costs about $5–10);
-- the relative guard, volatility pause, book-width rule, trade-replay veto, blackouts, past-date filter;
-- the $10 daily loss limit.
-
-New mitigations, in recommended order:
-1. **When alone, quote at the far edge of the band.** This is the best idea and costs almost nothing.
-   - Polymarket normalises each per-minute sample across the makers present. If others' in-band score is 0, our
-     share is 100% at any distance inside the band, so reward is unchanged while fills drop sharply.
-   - Implementation: in `bot.step` / `quoting`, if `competitor_scores(...)` is zero on both sides, use a band of
-     about 0.75–0.8, not 0.9, so a small mid move doesn't push us out of the band before the next 10s requote.
-     Tighten back to the market's band as soon as anyone else is in the band.
-   - Test with `sim.replay_trades` on uncontested markets: reward share unchanged, fewer fills, better trading P&L.
-2. **Step back after a fill.** In thin markets a fill often signals news.
-   - After any fill, widen that market's quotes or pause it for N minutes (e.g. 5) instead of requoting at once.
-   - Test on the real tape: compare the markouts of the second and third fill after a first fill.
-3. **A total cap for uncontested markets**, e.g. $20 across all of them, on top of the $10 new-pool cap. This is a
-   config setting plus a check in `bot.step` when computing `exit_only` and inventory caps.
-4. **Consistency checks against related markets.**
-   - Bucket families must agree with the parent market (e.g. "Senate odds 64–66%" with the main Senate market).
-   - Date ladders must be monotonic ("by Nov 4" ≤ "by Nov 9").
-   - If our mid breaks these, the price is likely stale, so step back. The playbook has a `consistency.py` sketch.
-5. **Verify the share live.** In live mode, log `SecureClient.get_reward_percentages()` next to our estimate and use
-   it instead of the 50% assumption once it is available.
+Also built since the original list: one market per event, stuck-market exclusion with repeats, no-price rule,
+volatility confirmation (W2), pause exits, late-fill revival, keyword exclusions, robust equity marks, realized-pay
+ranking, new-pool slot only when slots spare.
 
 The user also asked, and was told:
-- **Minimum size:** levels under the market's minimum size (often 20) are ignored as competition. Larger levels are
-  counted in full, a conservative overestimate, because the public book shows totals per price, not individual
-  orders. Our own orders are always at least the minimum size and are subtracted from the book first.
-- **Speed:** a 10s refresh is fine, because rewards are sampled once a minute and the guard handles jumps. 5s would be
-  harmless. Faster only adds API load.
-- **A VM close to Polymarket's servers:** not needed for latency. A VM only helps uptime, and only from an allowed
-  country.
+- **Minimum size:** competitor levels under the market's minimum are ignored; larger levels count in full (a
+  conservative overestimate: the public book shows totals per price). Our orders are always ≥ the minimum.
+- **Speed:** a 10 s refresh is fine; rewards are sampled once a minute and the guard handles jumps.
+- **A VM near Polymarket's servers:** not needed for latency; only for uptime, and only in an allowed country.
 
-## 7c. Live order-path and speed test, without money (requested by the user, in progress)
+## 7c. Live order-path and speed test without money (`pmm latency`)
 
-**Goal:** prove the full live path works (login, signing, posting, cancelling, heartbeat, live feed) and measure the
-speed of each step, without risking money. The plan is to send real orders that must fail because the wallet is empty.
-
-**SDK findings that shape the design** (polymarket-client 0.14 source):
-- **There is no test environment.** The SDK only defines `production` (clob.polymarket.com, chain 137), so every
-  test hits the real servers.
-- **`place_limit_order` (used by the live bot) sends an approval transaction automatically** when an order is
-  rejected for balance or allowance. See `_internal/actions/orders/place.py`,
-  `post_order_with_allowance_recovery` → `approve_erc20` / `approve_erc1155_for_all`.
-  - That's acceptable for a funded live account, since approvals are needed anyway.
-  - A test on an empty wallet must never use it: an EOA without POL would try to broadcast and fail, and a gasless
-    wallet would use the relayer.
-- **`create_limit_order` + `post_order` signs and posts with no recovery step** and no transactions. That's the safe
-  path for the test.
-- **This cloud container is geoblocked (US).** Posting orders from here, even ones bound to fail, means placing
-  orders from a blocked location, so it is **not done here**. Order posting is tested only on the user's own
-  machine. Logged-in read-only calls and heartbeats do work from here (verified earlier with a throwaway key).
-
-**Design: `python -m pmm latency [--throwaway] [--tries N]`**
-- `--throwaway` creates a random private key, used as an EOA wallet with no funds, no keys and no setup, and
-  discards it afterwards.
-- Steps, each timed (min, median and max in ms):
-  - login (derive API key);
-  - reward markets page, one order book, 10 books in one request, live feed time to first event;
-  - pUSD balance, list open orders, cancel all, heartbeat (with `--throwaway` only, because it arms the dead-man
-    switch for that API key);
-  - sign an order locally;
-  - **post the order, which must be rejected**, then cancel all again.
-- **Safety rules** (each covered by a test):
-  - never post from a geoblocked IP;
-  - never post from a wallet holding more than $0.01;
-  - always use post-only, BUY, minimum size, at one tick (1¢), far below any market;
-  - cancel all right after posting;
-  - never use `place_limit_order`.
-- With the user's own key (no `--throwaway`) the heartbeat is skipped. It must not run while the bot runs on the same
-  key, because heartbeat IDs would clash.
-
-**State:** built, tested and committed (5ebf044).
-- `pmm/latency.py`: the test logic.
-- `pmm/cli.py`: the `latency` command.
-- `tests/test_latency.py`: three offline safety tests (blocked IP → no post; funded wallet → no post; empty wallet in
-  an allowed location → posts and records the rejection).
-- 112 tests pass.
-
-**Timings from this cloud container** (US/OH, through the egress proxy), measured 2026-10-29 ~16:15 UTC with
-`python -m pmm latency --throwaway --tries 3`:
-
-| Step | min ms | median | max ms | Result |
-|---|---|---|---|---|
-| login (derive API key) | 980 | 980 | 980 | OK (throwaway EOA) |
-| reward markets (first page) | 2934 | 2934 | 2934 | large payload |
-| one order book | 136 | 141 | 145 | |
-| 10 order books (one request) | 141 | 142 | 145 | batching is free |
-| live feed: first event | 1312 | 1312 | 1312 | connect + subscribe + first message |
-| pUSD balance | 144 | 159 | 475 | balance 0.00 |
-| list open orders | 143 | 148 | 155 | |
-| cancel all | 143 | 145 | 145 | |
-| heartbeat (dead-man switch) | 151 | 156 | 168 | |
-| sign order locally | 4 | 4 | 385 | the first signature warms up |
-| post order (must be rejected) | - | - | - | **skipped: Polymarket blocks trading from this IP** |
-
-**What the numbers mean:**
-- Every live API path the bot uses works against the real servers: login, data, balance, open orders, cancel,
-  heartbeat, live feed and signing. Only order posting is untested, and that can only be tested from an allowed
-  location.
-- A REST round trip takes about 150 ms from here. One bot pass makes about 11 calls with 4 markets (books in one
-  batch, open orders, cash, 2 balances per market). Run one after another, that's about 1.6 s, well inside the 10 s
-  loop. Parallelising the balance calls with `asyncio.gather` would bring it under 0.5 s if ever needed.
-- **Guard reaction time** is the live-feed message delivery plus one cancel (about 150 ms), so it is sub-second. The
-  1.3 s first-event figure is a one-time connection cost.
-- **Signing is about 4 ms**, so it isn't a bottleneck.
-- The reward-markets scan (about 3 s per 500-market page) only runs at reselect, every 10 minutes.
-- Numbers from the user's home will differ. That's what step 1 below measures.
-
-**Next steps:**
-1. **The user runs `python -m pmm latency --throwaway` on their own machine** in an allowed country. That gives the
-   real order-path test: signing, posting, the expected "not enough balance" rejection, and timings from their
-   location. No keys or money are needed.
-2. Merge the PR containing the guard fix (56ae763), this handoff file and the latency command.
+Built and tested (5ebf044): `pmm/latency.py`, the `latency` command, `tests/test_latency.py`.
+- `--throwaway` uses a random empty EOA wallet. It times login, books, live feed, balance, open orders, cancel-all,
+  heartbeat and signing, and — only from an allowed location — posts a post-only 1¢ BUY that must be rejected for
+  balance, then cancels all.
+- Safety rules (each pinned by a test): never post from a geoblocked IP, never from a wallet holding more than $0.01,
+  never with `place_limit_order` (it can send an approval transaction), always cancel right after.
+- From this container (US, geoblocked, 2026-10-29): REST round trips ~150 ms, 10 books in one request ~142 ms, live
+  feed first event 1.3 s, signing ~4 ms; posting skipped (blocked). One bot pass ≈ 11 calls ≈ 1.6 s, well inside
+  the 10 s loop; guard reaction is sub-second.
+- **Next:** the user runs `python -m pmm latency --throwaway` on their machine (§7 step 1).
 
 ## 8. File map
 
-- `README.md`: overview and commands.
-- `docs/GUIDE.md`: setup, economics, €100 math, risks, taxes.
-- `docs/STRATEGY.md`: §0 real-data results, the long-term playbook, every parameter and open end.
-- `research/BEST_MARKETS.md`: best markets snapshot.
-- `research/MAKER_PLAYBOOK.md`: ranked income ideas with build steps.
-- `research/OPTIMIZATIONS.md`: band, timing, smoothing, inventory; §5 is the out-of-sample check.
-- `research/*.py`: scripts that reproduce every study.
-- `config.example.toml`: every setting, commented. `.env.example`: the four secrets.
+- `README.md`: overview and commands. `docs/GUIDE.md`: setup, economics, risks, taxes. `docs/STRATEGY.md`: playbook,
+  every parameter, open ends.
+- `config.example.toml`: every setting, commented. `config.small.toml`: the €40 live start. `.env.example`: secrets.
+- `pmm/`: `bot.py` (loop, selection, quoting pass, risk, marks, realized pay), `selector.py` (scan, filters,
+  evaluate, choose), `quoting.py` (quotes, pause exits, reconcile), `rewards.py` (scoring formula, adjusted and
+  touch midpoints, share), `risk.py`, `exchange.py` (Live/Paper exchanges), `fills.py`, `journal.py`, `report.py`,
+  `sim.py` (trade-tape replay), `costs.py` (cost model behind `pmm costs`), `latency.py`, `cli.py`, `config.py`.
+- `research/`: `BEST_MARKETS.md`, `MAKER_PLAYBOOK.md`, `OPTIMIZATIONS.md`, `BRIEFING.md` (superseded) and scripts:
+  `watch.py` (side scanner), `pause_replay.py`, `stop_study.py`, `burn_study.py`, `category_study.py`,
+  `keyword_whatif.py`, `hour_study.py`, `real_share_check.py` (public payouts, negative result),
+  `minute_sampler.py` + `minute_report.py` (24 h per-minute reward sampling), plus the older studies.
+- `data/<run>/`: paper journals (`paper-journal.sqlite`, `paper-run.log`, `config.toml`) of every run in §6,
+  gitignored. `data/r5/`, `data/r6/` hold the last two comparisons (segments `<run>-1`, `-2`, …).
