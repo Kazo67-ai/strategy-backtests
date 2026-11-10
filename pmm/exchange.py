@@ -151,7 +151,10 @@ class LiveExchange:
             await self.client.cancel_orders(order_ids=order_ids)
 
     async def cancel_market(self, market: MarketInfo) -> None:
-        await self.client.cancel_market_orders(market=market.condition_id)
+        # The API takes a market *and* a token (clob-openapi OrderMarketCancelParams), so one call
+        # per token; market-only calls are accepted too but the docs don't say they reach both.
+        for asset_id in (market.yes_asset, market.no_asset):
+            await self.client.cancel_market_orders(market=market.condition_id, asset_id=asset_id)
 
     async def cancel_all(self) -> None:
         await self.client.cancel_all()
@@ -258,15 +261,18 @@ class LiveExchange:
         """
         after = max(self._since, self._newest_trade - TRADE_OVERLAP_SECONDS)
         trades = []
-        async for trade in self.client.list_account_trades(after=str(int(after))).iter_items():
+        # maker_address is required by the API (clob-openapi /data/trades); without it a deposit
+        # wallet's trades could be looked up under the signing key's address instead.
+        wallet = str(self.client.wallet)
+        listing = self.client.list_account_trades(after=str(int(after)), maker_address=wallet)
+        async for trade in listing.iter_items():
             trades.append(trade)
             if len(trades) >= MAX_TRADES_PER_READ:
                 break
         if trades:
             newest = max(t.matched_at.timestamp() for t in trades)
             self._newest_trade = max(self._newest_trade, min(newest, time.time()))
-        wallet = str(self.client.wallet).lower()
-        return parse_maker_fills(trades, wallet, self._since, self._seen_trades)
+        return parse_maker_fills(trades, wallet.lower(), self._since, self._seen_trades)
 
     async def earnings(self, date: str) -> dict[str, Decimal]:
         """Liquidity rewards paid for one UTC day (YYYY-MM-DD), per market."""
@@ -280,9 +286,12 @@ class LiveExchange:
                 self.reward_assets.add(asset)
             if asset and collateral and asset != collateral and not self._warned_reward_asset:
                 self._warned_reward_asset = True
-                log.warning(
-                    "rewards are paid in token %s, not in the trading cash (%s): the bot can't "
-                    "trade with them until they are converted on polymarket.com",
+                # Every reward pool pays in USDC.e (0x2791...4174; 3,000 of 3,000 checked on
+                # 2026-11-10); trading uses pUSD. Wrapping is the CollateralOnramp contract
+                # (docs.polymarket.com/concepts/pusd). With max_cash_usd set it changes nothing.
+                log.info(
+                    "rewards are paid in token %s (USDC.e), not in pUSD (%s), the cash the bot trades "
+                    "with: they sit beside it in the wallet until wrapped into pUSD",
                     asset,
                     collateral,
                 )

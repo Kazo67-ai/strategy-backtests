@@ -5,7 +5,7 @@ Read this first. It supersedes `research/BRIEFING.md`. §0 is the status at a gl
 
 ## 0. Status at a glance
 
-- **What exists:** a working Polymarket liquidity-reward market maker (`pmm`), paper and live modes, 191 offline tests,
+- **What exists:** a working Polymarket liquidity-reward market maker (`pmm`), paper and live modes, 192 offline tests,
   lint clean, CI green on Python 3.11 and 3.13. Small-account settings: `config.small.toml` (€40 / $43, one market).
 - **Pre-live review (2026-11-09 evening, §7d):** twelve live-only problems fixed (merge-check crash, missed reward
   payouts, the bot using the whole wallet, same-day restart lifting the loss limit, silent guard-cancel failure,
@@ -16,7 +16,8 @@ Read this first. It supersedes `research/BRIEFING.md`. §0 is the status at a gl
   own current share of each market's pool (`get_reward_percentages`) and logs it next to the bot's estimate
   ("reward share …: Polymarket x% | bot estimate y% (published rule z%)"); `pmm report` averages it per market.
   The first live hour should show whether the estimate is right, instead of waiting days for payouts.
-  **PR #3** holds it. A 5 h paper test of this code runs 2026-11-09 20:46 → 2026-11-10 01:46 UTC (§6, last subsection).
+  **PR #3** holds it. Every open question that docs or public data can answer was checked on 2026-11-10 (§7e).
+  A 5 h paper test of the final code (r8) runs from 2026-11-10 ~01:00 UTC (§6, last subsection).
 - **Paper results on Polymarket's real books** (estimated rewards + trading P&L from real prints; §6 has every run):
 
   | Test | Window | Recommended setup (all fixes, €40) | Best variant |
@@ -61,7 +62,7 @@ Read this first. It supersedes `research/BRIEFING.md`. §0 is the status at a gl
 - PR #1 (merged into `main`, up to b433e92) held the first working bot.
 - Branch `claude/serene-goldberg-h7f9yz` → **PR #2**, 75 commits, merged into `main` (72f3ad3).
 - Branch `claude/epic-knuth-t18z7t`: the pre-live review (§7d) on top of `main`; no PR yet.
-- Tests: `python -m pytest -q` (191 pass). Lint: `ruff check pmm tests && ruff format --check pmm tests`.
+- Tests: `python -m pytest -q` (192 pass). Lint: `ruff check pmm tests && ruff format --check pmm tests`.
   CI (`.github/workflows/tests.yml`) runs both on Python 3.11 and 3.13.
 - Commit as `Claude <noreply@anthropic.com>`; a stop hook flags any other identity. Squash agent branches when merging.
 - `data/` and `research/data/` are gitignored: paper journals and sampler databases stay in the container.
@@ -73,8 +74,8 @@ Read this first. It supersedes `research/BRIEFING.md`. §0 is the status at a gl
     read-only calls work.
   - Live trading happens only on the user's computer in an allowed country. Never suggest a VPN.
 - Reachable hosts: polymarket.com, clob., gamma-api., data-api., ws-subscriptions-clob., relayer-v2.
-  (all .polymarket.com), polygon.drpc.org, PyPI. **docs.polymarket.com does not resolve any more (2026-11-09)**: the
-  user would have to allow it in the environment's network settings to re-read the reward docs.
+  (all .polymarket.com), polygon.drpc.org, PyPI, **docs.polymarket.com (reachable again 2026-11-10;
+  `https://docs.polymarket.com/llms.txt` indexes it, the API spec is `/api-spec/clob-openapi.yaml`)**.
 - Python venv with the SDK: `<scratchpad>/venv/bin/python` (last: session 65d0befd…). It is gone in a new
   container: recreate with `python3 -m venv <scratchpad>/venv && <scratchpad>/venv/bin/pip install -e ".[dev]" ruff`. SDK: `polymarket-client` 0.14
   (import `polymarket`), pinned below 0.15.
@@ -1166,7 +1167,8 @@ The same five configs as the night test, in `data/6h2/<name>/`, with the side sc
   `all40` = `config.small.toml` unchanged; `noedge40` = the same with `alone_band_fraction = 0` (edge quoting won
   r5 and lost r6, still open). Scratchpad `r7_launch.sh` (END=unix end time; relaunches dead runs as new segments)
   and `r7_status.py` (per run: estimated rewards, uncapped rule, trading = equity change, fills, halts, errors).
-- Results: (filled in at the end)
+- Stopped after 22 min (21:08 UTC) when the session's worker restarted: +$0.15 of estimated rewards each, no
+  fills, no errors, identical (both alone in the same markets). Superseded by r8 on the final code.
 
 ## 7. Next steps (in order)
 
@@ -1294,6 +1296,31 @@ Second round, same evening (user: "do all fixes and improvements"):
     Verified from the cloud with a throwaway empty wallet: the real call returns a dict (empty for that wallet).
 Also: snapshots now journal `formula_daily` (the published rule without the 50% lone-share cap; old journals get
 the column on open) and the report's per-day line shows it as "rule"; a failing fill feed warns once per streak.
+
+## 7e. Open questions checked against Polymarket's docs, API spec and live data (2026-11-10)
+
+Sources: docs.polymarket.com/programs/liquidity-rewards.md, market-data/market-details.md, trading/place-orders.md,
+trading/manage-orders.md, concepts/pusd.md, and the CLOB OpenAPI spec (/api-spec/clob-openapi.yaml). Probes used
+public data, or a throwaway empty wallet for read-only and cancel-only calls (no orders, nothing that moves money).
+
+| Question | Answer | Effect on the bot |
+|---|---|---|
+| Reward formula | Docs match `rewards.py` (S, Q_one/Q_two, Q_min with c = 3, two-sided only outside 10–90¢, per-minute samples, UTC-day epoch, $1 minimum). New in the docs: an in-game multiplier `b` (sports) and a minimum order age on markets with a taker delay (sports after kick-off) | None: sports are excluded |
+| Size-cutoff-adjusted midpoint | Not defined anywhere in the docs or the API spec | Still open: the live `reward share` and `scoring` checks answer it |
+| Live reward share units | `/rewards/user/percentages`: "real-time percentages", example `20` = 20% | The bot already reads it as 0–100 |
+| Minimum order size | Book `min_order_size` = **shares** (place-orders guide). market-details calls it "USDC notional", which is wrong: of 35,365 real book levels, 3,817 hold ≥ 5 shares worth < $5, only 46 hold < 5 shares | The bot is right |
+| Unified book | 40 of 40 markets: the YES asks are exactly the NO bids mirrored | The bot is right |
+| Reward token | Every pool pays in **USDC.e** (0x2791…4174; 3,000 of 3,000), not pUSD. Wrapping: CollateralOnramp `wrap()` (concepts/pusd.md) | Rewards sit beside the trading cash; `earnings` now logs this once at INFO; no auto-wrap (moves money, untestable here) |
+| Account trades | `/data/trades`: `after` is Unix seconds; **`maker_address` is required** | Fixed: `drain_fills` passes the wallet (a deposit wallet's trades could otherwise be looked up under the signer) |
+| Cancel one market | `OrderMarketCancelParams` requires **market and asset_id** (market-only is accepted, but the docs don't say it reaches both tokens) | Fixed: `cancel_market` cancels per token |
+| Balance cache | `/balance-allowance/update` "forces an update … from the blockchain" | Confirms the post-merge refresh (§7d 10) |
+| Payout basis | `/rewards/user` returns native rewards unless `sponsored=true`; listing rates are native too | Paid vs estimated compare like for like |
+| Heartbeat | Send every 5 s; after 10 s without, a 5 s scan removes it and queues a best-effort cancel-all | Bot sends every 4 s: fine |
+| Order scoring | Live on a reward market, ≥ min size, inside the spread, and live for the required duration | As modelled |
+
+All of `LiveExchange`'s reads and cancels ran against the real server from the cloud with a throwaway wallet
+(fill feed with maker_address, per-token cancel, open orders, live reward share, earnings, cash, inventory): all OK.
+Placing orders can't be tested here (geoblocked); `pmm latency --throwaway` on the user's machine covers it.
 
 ## 8. File map
 

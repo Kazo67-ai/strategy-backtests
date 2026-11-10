@@ -22,7 +22,7 @@ SECURE_CALLS = {
     "create": {"private_key", "wallet", "api_key"},
     "place_limit_order": {"asset_id", "price", "size", "side", "post_only"},
     "cancel_orders": {"order_ids"},
-    "cancel_market_orders": {"market"},
+    "cancel_market_orders": {"market", "asset_id"},
     "cancel_all": set(),
     "list_open_orders": set(),
     "get_balance_allowance": {"asset_type", "asset_id"},
@@ -34,7 +34,7 @@ SECURE_CALLS = {
     "setup_trading_approvals": set(),
     "list_positions": {"status"},
     "list_user_earnings_for_day": {"date"},
-    "list_account_trades": {"after"},
+    "list_account_trades": {"after", "maker_address"},
     "get_reward_percentages": set(),
 }
 PUBLIC_CALLS = {

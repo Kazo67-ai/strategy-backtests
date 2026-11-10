@@ -56,7 +56,8 @@ def test_the_fill_feed_reads_every_page_since_the_newest_trade():
         wallet = ME
         asked = []
 
-        def list_account_trades(self, *, after):
+        def list_account_trades(self, *, after, maker_address):
+            assert maker_address == ME  # required by the API
             self.asked.append(int(after))
             return _Items([t for t in trades if t.matched_at.timestamp() >= int(after)])
 
@@ -80,6 +81,9 @@ def test_v2_position_ids_are_told_apart_by_the_id_itself():
 
 def test_rewards_in_another_token_than_the_trading_cash_are_flagged(caplog):
     import asyncio
+    import logging
+
+    caplog.set_level(logging.INFO)
     from types import SimpleNamespace as NS
 
     from pmm.exchange import LiveExchange
@@ -95,7 +99,7 @@ def test_rewards_in_another_token_than_the_trading_cash_are_flagged(caplog):
     ex = LiveExchange(Client())
     assert asyncio.run(ex.earnings("2026-11-10")) == {"0xc1": D("1.5")}
     assert ex.reward_assets == {other}
-    assert "not in the trading cash" in caplog.text
+    assert "not in pUSD" in caplog.text
 
 
 def test_a_merge_asks_polymarket_to_reread_our_balances():
@@ -120,3 +124,19 @@ def test_a_merge_asks_polymarket_to_reread_our_balances():
         ("/balance-allowance/update", "CONDITIONAL", "7" * 77),
         ("/balance-allowance/update", "CONDITIONAL", "8" * 77),
     ]
+
+
+def test_cancelling_a_market_names_each_token_as_the_api_requires():
+    import asyncio
+
+    from pmm.exchange import LiveExchange
+    from tests.fakes import CID, NO, YES, market
+
+    calls = []
+
+    class Client:
+        async def cancel_market_orders(self, *, market, asset_id):
+            calls.append((market, asset_id))
+
+    asyncio.run(LiveExchange(Client()).cancel_market(market()))
+    assert calls == [(CID, YES), (CID, NO)]
