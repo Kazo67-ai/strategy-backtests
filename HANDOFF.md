@@ -5,7 +5,7 @@ Read this first. It supersedes `research/BRIEFING.md`. §0 is the status at a gl
 
 ## 0. Status at a glance
 
-- **What exists:** a working Polymarket liquidity-reward market maker (`pmm`), paper and live modes, 199 offline tests,
+- **What exists:** a working Polymarket liquidity-reward market maker (`pmm`), paper and live modes, 207 offline tests,
   lint clean, CI green on Python 3.11 and 3.13. Small-account settings: `config.small.toml` (€40 / $43, one market).
 - **Pre-live review (2026-11-09 evening, §7d):** twelve live-only problems fixed (merge-check crash, missed reward
   payouts, the bot using the whole wallet, same-day restart lifting the loss limit, silent guard-cancel failure,
@@ -68,7 +68,7 @@ Read this first. It supersedes `research/BRIEFING.md`. §0 is the status at a gl
 - PR #1 (merged into `main`, up to b433e92) held the first working bot.
 - Branch `claude/serene-goldberg-h7f9yz` → **PR #2**, 75 commits, merged into `main` (72f3ad3).
 - Branch `claude/epic-knuth-t18z7t`: the pre-live review (§7d) on top of `main`; no PR yet.
-- Tests: `python -m pytest -q` (199 pass). Lint: `ruff check pmm tests && ruff format --check pmm tests`.
+- Tests: `python -m pytest -q` (207 pass). Lint: `ruff check pmm tests && ruff format --check pmm tests`.
   CI (`.github/workflows/tests.yml`) runs both on Python 3.11 and 3.13.
 - Commit as `Claude <noreply@anthropic.com>`; a stop hook flags any other identity. Squash agent branches when merging.
 - `data/` and `research/data/` are gitignored: paper journals and sampler databases stay in the container.
@@ -1412,6 +1412,26 @@ Research (poly-maker by warproxxx, a public reward bot, not ours; its TIPS.md; q
   announced ~2 days ahead on Polymarket's Telegram/Discord. The user should follow those announcements.
 - Open: the deposit-wallet order path (an issue in the older py-clob-client-v2) is untested from here:
   `pmm latency --throwaway` on the user's machine, then the first live order, settle it.
+
+## 7h. Remaining items fixed, 2026-11-10 (user: "fix all other things")
+
+1. **Scoring midpoint with our own orders in the book** (`rewards.scoring_mid`, used by `evaluate`, `share_at` and
+   the live snapshot). Polymarket walks the whole book, ours included. In thin, lopsided books our quotes are the
+   first 20 shares on each side, so the real midpoint is between them: Newsom 15% (others 0.31 / 0.37 of 1 share /
+   0.94) had our 0.33 / 0.71 around an others-only midpoint of 0.65 = "half the pool, $100/day"; Polymarket's is
+   0.52, both quotes 19c out: $0. Normal books are unchanged (no existing test moved; Ornn recomputation matched).
+2. **Deposits, withdrawals and payouts move the loss limit with them** (`Bot._note_external_flow`): cash changes no
+   fill or merge explains, judged between quiet passes (a live fill's cash can settle a pass late), threshold $1,
+   journaled as `external_flow` and counted when the limit resumes after a restart.
+3. **Newcomer factor** (`selection.newcomer_factor` 0.5, then the median of the bot's own last 20 picks, kept in
+   0.2–1): markets without a live record are scaled so they compete fairly with quoted ones (whose live record caps
+   them). Picks are journaled (`pick` events) and compared with the next 30 min of live estimates.
+4. **Crash restart and keep-awake** (`runtime.restart_after_crash`, `runtime.keep_awake`, `pmm/awake.py`): an
+   unexpected error restarts the bot after 30 s, 60 s, … 5 min; live runs keep Windows/macOS awake.
+5. **`pmm status`**: running?, today's equity vs the loss-limit floor, the market and quotes, Polymarket's live
+   reward share, scoring checks, fills, errors, halts, recent payouts.
+Not built, moot for the €40 one-market setup: a total cap across uncontested markets, date-ladder consistency
+checks, token-aware budget fitting (all multi-market); paper accounts surviving restarts (paper only).
 
 ## 8. File map
 

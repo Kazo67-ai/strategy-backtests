@@ -168,13 +168,16 @@ live will not be better.
 
 1. In `config.toml` set `live = true` under `[runtime]`, and start with
    `max_markets = 1`. Set `max_cash_usd` (under `[capital]`) to the amount you want to
-   test with: the bot otherwise trades with everything in the wallet. Deposit before
-   you start and don't deposit or withdraw while it runs: the daily loss limit watches
-   the whole wallet, so a withdrawal looks like a loss (it stops the bot) and a deposit
-   hides one.
+   test with: the bot otherwise trades with everything in the wallet. Money you deposit
+   or withdraw while it runs (and the daily reward payout) moves the daily loss limit with
+   it, so it neither stops the bot nor hides a loss; a deposit made while a fill is
+   settling can still be missed, so prefer depositing before you start.
 2. `python -m pmm check` must print `ready` and no `FAILED` line: it also runs every
    account read the bot makes (open orders, positions, fills, rewards).
-3. `python -m pmm run --live`
+3. `python -m pmm run --live`. It keeps the computer awake (Windows, macOS) and restarts
+   itself after an unexpected error. `python -m pmm status` in a second window shows at a
+   glance whether it runs, today's money against the loss limit, the market and the
+   reward share.
 4. Watch the log for the first hour. Check on polymarket.com that the orders look
    the way the bot says. `not scoring rewards` warnings mean Polymarket does not count
    those orders for rewards. Every 5 minutes a `reward share` line shows Polymarket's own

@@ -148,6 +148,7 @@ ranking tool, not a forecast: no queue and no real book.
 | `capital.max_markets` | Diversification vs thinner slices | 4 | Four min-size-20 quotes fit $88. Only the day's total has to reach $1 |
 | `selection.max_book_width` | Skip books much wider than the reward band | 3.0 | Wider books traded 7× worse on real data |
 | `selection.measure_limit`, `unmeasured_cost_per_day` | Trade-tape replay per scan; prior cost for markets without trades | 10 / $0.25 | Raise the prior if unmeasured markets keep losing |
+| `selection.newcomer_factor` | How much of a not-yet-quoted market's estimate to believe | 0.5, then the bot's own median of its last 20 picks | Picks paid 0.29–0.62 of their estimate in the next 30 min (r6–r8). 1 turns it off |
 | `capital.max_cash_usd` | How much of the wallet the bot may use | 0 (all) | Set it to the amount you mean to test with (43 in `config.small.toml`), so a larger deposit doesn't change the bot's behaviour |
 | `capital.reserve_fraction` | Safety cash vs reward-earning capital | 0.2 | Keep ≥ 0.15. The reserve lets the bot exit and requote after fills |
 | `quoting.max_inventory_usd` / `capital.max_total_inventory_usd` | How much one-sided risk you accept | $30 / $60 | Lower it if you see repeated one-sided fills in one market |

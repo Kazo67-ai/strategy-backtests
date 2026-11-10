@@ -96,3 +96,67 @@ def test_check_runs_every_account_read_the_bot_uses(capsys):
     assert "account trades (fill feed): FAILED (KeyError" in out
     assert "rewards paid" in out
     assert "live reward share: readable (1 markets earning now)" in out
+
+
+def test_a_crashed_run_restarts_by_itself(tmp_path, monkeypatch):
+    from pmm.bot import Bot
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "RESTART_SECONDS", 0)
+    client = FakeClient({YES: book(bids=(("0.49", 30),), asks=(("0.51", 30),))}, [reward_market()])
+    monkeypatch.setattr(cli, "_public_client", lambda: client)
+    original, runs = Bot.run, []
+
+    async def flaky(self, max_steps=None):
+        runs.append(1)
+        if len(runs) == 1:
+            raise RuntimeError("unexpected")
+        return await original(self, max_steps=max_steps)
+
+    monkeypatch.setattr(Bot, "run", flaky)
+    (tmp_path / "config.toml").write_text('[runtime]\nrefresh_seconds = 0\njournal_path = "data/j.sqlite"\n')
+    assert cli.main(["run", "--steps", "2"]) == 0
+    assert len(runs) == 2
+
+
+def test_status_shows_today_at_a_glance(tmp_path, capsys):
+    import time
+
+    from tests.fakes import CID, market
+
+    path = tmp_path / "j.sqlite"
+    j = Journal(path)
+    j.market(market())
+    now = time.time()
+    j.equity(now - 60, 43.0, 0.0)
+    j.equity(now - 5, 33.6, 9.0)
+    j.snapshot(now - 5, CID, mid=0.5, bid=0.48, ask=0.52, est_daily=4.2, yes=20.0, no=0.0)
+    j.reward_share(now - 5, CID, 3.0, 50.0, 100.0)
+    j.close()
+    (tmp_path / "config.toml").write_text("[risk]\nmax_daily_loss_usd = 5\n")
+    assert cli.main(["--config", str(tmp_path / "config.toml"), "status", "--journal", str(path)]) == 0
+    out = capsys.readouterr().out
+    assert "running" in out and "$43.00 -> $42.60" in out and "stops it at $38.00" in out
+    assert "quotes 0.48 / 0.52" in out and "Polymarket's live reward share 3.00%" in out
+
+
+def test_keep_awake_is_harmless_where_it_does_nothing(monkeypatch):
+    from pmm import awake
+
+    monkeypatch.setattr(awake.sys, "platform", "linux")
+    with awake.keep_awake() as how:
+        assert how == "off"
+    started = []
+
+    class Proc:
+        def __init__(self, args):
+            started.append(args[0])
+
+        def terminate(self):
+            started.append("stopped")
+
+    monkeypatch.setattr(awake.sys, "platform", "darwin")
+    monkeypatch.setattr(awake.subprocess, "Popen", Proc)
+    with awake.keep_awake() as how:
+        assert how == "caffeinate"
+    assert started == ["caffeinate", "stopped"]

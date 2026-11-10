@@ -62,6 +62,7 @@ uncontested_quote_share = 0.4     # expected share of time quoting for uncontest
 smooth_scans = 3                  # rank on the median reward estimate of the last N scans
 realized_hours = 3.0              # cap estimates at what a market paid while we quoted it (last 3 h; 0 = off)
 switch_margin = 0.3               # a new market must beat a quoted one by 30% to replace it
+newcomer_factor = 0.5             # markets not quoted yet: x this (then the bot's own measured ratio; 1 = off)
 tight_band_min_prints = 25        # trades needed (over tight_band_min_days) to quote closer than band_fraction
 tight_band_min_days = 5
 # New-pool sniping: quote pools in their first hours, before competition arrives.
@@ -105,3 +106,5 @@ websocket_guard = true
 merge_minutes = 10
 journal_path = "data/journal-small.sqlite"
 log_level = "INFO"
+restart_after_crash = true  # restart by itself after an unexpected error (30 s, 60 s, ... up to 5 min later)
+keep_awake = true           # live: keep the computer from sleeping while trading (Windows, macOS)

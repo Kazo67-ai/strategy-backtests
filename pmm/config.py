@@ -180,6 +180,9 @@ class SelectionSettings:
     # cap a market's estimate at what it paid while we quoted it in the last N hours (0 = off)
     realized_hours: float = 3.0
     switch_margin: float = 0.3  # a new market must beat a quoted one by this fraction
+    # Markets not quoted yet paid 0.29-0.62 of their pick estimate in the next 30 min (r6-r8): scale
+    # them by this until the bot has measured 3 picks of its own, then by its own median (1 = off)
+    newcomer_factor: float = 0.5
     tight_band_min_prints: int = 25  # trades needed before quoting closer than band_fraction
     tight_band_min_days: float = 5
     snipe_enabled: bool = True
@@ -232,6 +235,8 @@ class RuntimeSettings:
     merge_minutes: float = 10
     journal_path: str = "data/journal.sqlite"
     log_level: str = "INFO"
+    restart_after_crash: bool = True  # an unexpected error restarts the bot (30 s, 60 s, ... 5 min later)
+    keep_awake: bool = True  # live: keep the computer from sleeping (Windows, macOS)
 
 
 @dataclass

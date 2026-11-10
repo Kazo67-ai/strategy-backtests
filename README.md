@@ -39,6 +39,7 @@ Going live (location check, keys, approvals, first small run) is in
 | `pmm scan` | Every reward market priced for your bankroll: pool, min size, cash locked, estimated $/day, and why rejected ones are rejected |
 | `pmm costs` | All costs, plus reward vs trading P&L replayed on 7 days of real trades, net per market |
 | `pmm run [--live]` | The bot. Paper unless `--live` **and** `live = true` in the config |
+| `pmm status [--paper]` | One screen while it runs: alive?, today vs the loss limit, market, reward share |
 | `pmm report [--paper]` | Per market: hours quoted, estimated vs paid rewards, fills, spread capture, 1m/10m/1h markouts, advice |
 | `pmm sim <slug>` | Replay price history to compare quote distances on one market |
 | `pmm setup-approvals` | One-time token approvals (gasless) |

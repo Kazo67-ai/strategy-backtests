@@ -54,6 +54,13 @@ class RiskManager:
         self._day = day
         self.day_start_equity = start_equity
 
+    def shift_day_start(self, amount: Decimal) -> None:
+        """Move the day's reference by a deposit (+), withdrawal (-) or payout: not trading."""
+        if self.day_start_equity is None:
+            return
+        self.day_start_equity += amount
+        self._equity = deque(e + amount for e in self._equity)
+
     def clear_halt(self) -> None:
         """Start the new day's loss check afresh after a halt (old readings would skew the median)."""
         self.halted_reason = None

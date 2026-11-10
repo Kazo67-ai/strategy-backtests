@@ -29,6 +29,7 @@ from pmm.rewards import (
     competitor_scores,
     estimated_share,
     max_spread_to_price,
+    scoring_mid,
     side_scores,
     strip_orders,
 )
@@ -53,6 +54,7 @@ class Candidate:
     trading_daily: float | None = None  # replayed trading P&L $/day (negative = cost)
     measured: bool = False  # False: no trade history, trading_daily is the prior
     book: Any = field(default=None, repr=False)  # the book it was priced on
+    raw_daily: float = 0.0  # expected_daily before the newcomer factor (what the pick promised)
 
     @property
     def eligible(self) -> bool:
@@ -221,10 +223,11 @@ def evaluate(market: MarketInfo, book: Book, settings: Settings, deployable: Dec
     candidate.bid = yes_buy.price
     candidate.ask = 1 - no_buy.price
     candidate.capital = sum((o.price * o.size for o in buys), Decimal(0))
-    mine = side_scores(((o.asset_id, o.side, o.price, o.size) for o in buys), market, mid)
-    others = competitor_scores(book, market, mid)
+    at = scoring_mid(book, market, buys, mid)  # Polymarket's midpoint once our quotes rest
+    mine = side_scores(((o.asset_id, o.side, o.price, o.size) for o in buys), market, at)
+    others = competitor_scores(book, market, at)
     candidate.competition = (others[0] + others[1]) / 2
-    candidate.share = estimated_share(mine, others, float(mid))
+    candidate.share = estimated_share(mine, others, float(at))
     candidate.expected_daily = candidate.share * float(market.daily_rate)
 
     width = (book.best_ask - book.best_bid) / market.reward_max_spread
@@ -390,6 +393,7 @@ async def scan(
     excluded_tagged: frozenset[str] | None = None,
     own_orders: list[Order] | Callable[[], Awaitable[list[Order]]] | None = None,
     realized: dict[str, float] | None = None,
+    newcomer_factor: float = 1.0,
 ) -> tuple[list[Candidate], list[Candidate]]:
     """Return (chosen, every evaluated candidate) using live public data."""
     now = now or datetime.now(UTC)
@@ -501,6 +505,13 @@ async def scan(
         if seen is not None and c.mid is not None and seen < c.expected_daily:
             c.expected_daily = seen
     apply_quote_share(evaluated, settings, quote_share or {})
+    # Markets without a live record of their own are scaled by what new picks really paid,
+    # so they compete fairly with quoted markets, whose estimates the live record caps.
+    for c in evaluated:
+        c.raw_daily = c.expected_daily
+        cid = c.market.condition_id
+        if c.mid is not None and cid not in (realized or {}) and cid not in sel.pinned_condition_ids:
+            c.expected_daily *= newcomer_factor
     chosen = choose([c for c in evaluated if c.mid is not None], settings, deployable, incumbents)
     return [await enrich(client, c) for c in chosen], evaluated
 
@@ -593,8 +604,9 @@ def share_at(c: Candidate, settings: Settings, band: float) -> float:
     mid = adjusted_mid(c.book, c.market.reward_min_size)
     if mid is None or len(buys) < 2:
         return 0.0
-    mine = side_scores(((o.asset_id, o.side, o.price, o.size) for o in buys), c.market, mid)
-    return estimated_share(mine, competitor_scores(c.book, c.market, mid), float(mid))
+    at = scoring_mid(c.book, c.market, buys, mid)
+    mine = side_scores(((o.asset_id, o.side, o.price, o.size) for o in buys), c.market, at)
+    return estimated_share(mine, competitor_scores(c.book, c.market, at), float(at))
 
 
 def rescale_share(share: float, from_band: float, to_band: float) -> float:

@@ -463,3 +463,20 @@ def test_live_scans_read_our_own_orders_after_the_books():
     _, evaluated = asyncio.run(scan(client, s, D(110), own_orders=own_orders))
     assert asked == [0]
     assert evaluated[0].book.bids[-1].price == D("0.49")  # our 0.48 bid stripped
+
+
+def test_markets_without_a_live_record_are_scaled_by_the_newcomer_factor():
+    import asyncio
+    from decimal import Decimal as D
+
+    from pmm.config import Settings
+    from pmm.selector import scan
+    from tests.fakes import CID, YES, FakeClient, book, reward_market
+
+    client = FakeClient({YES: book(bids=(("0.49", 30),), asks=(("0.51", 30),))}, [reward_market()])
+    s = Settings()
+    s.quoting.band_fraction = 0.5
+    _, (new,) = asyncio.run(scan(client, s, D(110), newcomer_factor=0.5))
+    assert new.expected_daily == pytest.approx(new.raw_daily * 0.5) and new.raw_daily > 0
+    _, (quoted,) = asyncio.run(scan(client, s, D(110), newcomer_factor=0.5, realized={CID: 1e9}))
+    assert quoted.expected_daily == pytest.approx(quoted.raw_daily)  # its live record caps it instead

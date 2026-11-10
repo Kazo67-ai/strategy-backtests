@@ -106,8 +106,18 @@ class Journal:
             "INSERT INTO reward_shares VALUES (?, ?, ?, ?, ?)", (ts, condition_id, polymarket, est, rule)
         )
 
-    def event(self, kind: str, condition_id: str | None = None, detail: str = "") -> None:
-        self.db.execute("INSERT INTO events VALUES (?, ?, ?, ?)", (time.time(), kind, condition_id, detail))
+    def event(
+        self, kind: str, condition_id: str | None = None, detail: str = "", ts: float | None = None
+    ) -> None:
+        stamp = time.time() if ts is None else ts
+        self.db.execute("INSERT INTO events VALUES (?, ?, ?, ?)", (stamp, kind, condition_id, detail))
+
+    def flows_since(self, ts: float) -> float:
+        """Deposits, withdrawals and payouts recorded since ``ts`` ($, + in, - out)."""
+        row = self.db.execute(
+            "SELECT SUM(CAST(detail AS REAL)) FROM events WHERE kind = 'external_flow' AND ts >= ?", (ts,)
+        ).fetchone()
+        return row[0] or 0.0
 
     def save_stuck(self, kind: str, key: str, until: float) -> None:
         self.db.execute("INSERT OR REPLACE INTO stuck VALUES (?, ?, ?)", (kind, key, until))

@@ -20,6 +20,7 @@ import asyncio
 import contextlib
 import dataclasses
 import logging
+import statistics
 import time
 from collections import deque
 from collections.abc import Callable
@@ -37,6 +38,7 @@ from pmm.rewards import (
     competitor_scores,
     estimated_share,
     order_score,
+    scoring_mid,
     side_scores,
     strip_orders,
     touch_mid,
@@ -48,6 +50,8 @@ log = logging.getLogger(__name__)
 HEARTBEAT_SECONDS = 4.0
 SCORING_CHECK_SECONDS = 300.0
 REWARDS_CHECK_SECONDS = 3600.0
+EXTERNAL_FLOW_MIN = Decimal(1)  # $: smaller unexplained cash moves are rounding
+PICK_WINDOW_SECONDS = 1800.0  # a pick's estimate is compared with the next 30 min quoted
 REWARDS_DAYS_BACK = 2  # today (so far) plus this many earlier UTC days, refreshed every hour
 MAX_CONSECUTIVE_ERRORS = 5
 TAG_CACHE_SECONDS = 3600.0
@@ -125,6 +129,10 @@ class Bot:
         self._cash_is_net: bool | None = None
         self._cash_sample: tuple[Decimal, Decimal, dict] | None = None
         self._guard_failing = False
+        # external cash flows: cash at the last quiet pass and what fills and merges explain since
+        self._flow_base: Decimal | None = None
+        self._flow_explained = ZERO
+        self._last_pass_quiet = False
         # the bot's latest pool-share estimate per market: (capped planning share, uncapped rule)
         self._shares: dict[str, tuple[float, float]] = {}
         self.smoother = RewardSmoother(settings.selection.smooth_scans)
@@ -154,8 +162,9 @@ class Bot:
         start = datetime(today.year, today.month, today.day, tzinfo=UTC).timestamp()
         first = self.journal.first_equity_since(start)
         if first is not None:
+            first += self.journal.flows_since(start)  # money moved in or out since then
             self.risk.resume_day(today.isoformat(), Decimal(str(first)))
-            log.warning("daily loss limit carries on from today's first equity reading: $%.2f", first)
+            log.warning("daily loss limit carries on from today's starting equity: $%.2f", first)
 
     def _check_cash_basis(
         self,
@@ -185,6 +194,36 @@ class Bot:
         elif abs(moved_cash) < Decimal("0.5"):
             self._cash_is_net = False
             log.info("the balance includes cash locked in our orders")
+
+    def _note_external_flow(self, cash: Decimal, exact: list | None, ts: float) -> None:
+        """Let the daily loss limit follow money moved in or out: deposits, withdrawals, payouts.
+
+        Fills and merges explain every other cash change. Judged only between quiet passes
+        (no fill this pass or the last) because a live fill's cash can settle a pass after
+        it is reported. Without this a withdrawal read as a loss (halt) and a deposit hid one.
+        """
+        quiet = exact == [] and self._last_pass_quiet
+        self._last_pass_quiet = exact == []
+        if exact is None:  # fills inferred from balances: their cash is unknown, start over
+            self._flow_base, self._flow_explained = None, ZERO
+            return
+        self._flow_explained += sum((p * q if side == "SELL" else -p * q for _, side, p, q, _ in exact), ZERO)
+        if self._flow_base is None:
+            self._flow_base, self._flow_explained = cash, ZERO
+            return
+        if not quiet:
+            return
+        flow = cash - self._flow_base - self._flow_explained
+        self._flow_base, self._flow_explained = cash, ZERO
+        if abs(flow) < EXTERNAL_FLOW_MIN:
+            return
+        self.risk.shift_day_start(flow)
+        self.journal.event("external_flow", None, f"{flow:.2f}", ts=ts)
+        log.warning(
+            "cash moved by $%.2f that no fill or merge explains (deposit, withdrawal or reward payout): "
+            "the daily loss limit moves with it",
+            flow,
+        )
 
     def _locked_in_orders(self) -> Decimal:
         return sum((o.price * o.size for os in self.resting.values() for o in os if o.side == "BUY"), ZERO)
@@ -271,6 +310,7 @@ class Bot:
                 exclude_events=frozenset(self._stuck_events),
                 quote_share=quote_share,
                 realized=realized,
+                newcomer_factor=self._newcomer_factor(now_ts),
                 excluded_tagged=self._tagged[1],
                 own_orders=self.ex.open_orders if self.ex.live else None,
             )
@@ -298,8 +338,40 @@ class Bot:
                 c.expected_daily,
                 c.capital,
             )
+        for c in chosen:  # remember what new picks promised, to learn the newcomer factor
+            if c.market.condition_id not in incumbents and c.raw_daily > 0:
+                self.journal.event("pick", c.market.condition_id, f"{c.raw_daily:.4f}", ts=now_ts)
         self.planned_capital = {c.market.condition_id: c.capital for c in chosen}
         self.set_markets([c.market for c in chosen])
+
+    def _newcomer_factor(self, now_ts: float) -> float:
+        """What markets the bot hasn't quoted yet really pay, as a share of their pick estimate.
+
+        A market wins the ranking when its book looks emptiest, and others turn up after we
+        do: over the next 30 min quoted, picks paid 0.29-0.62 of their estimate (r6-r8).
+        Learned from the bot's own last 20 picks (median, kept within 0.2-1); until 3 are
+        measured, ``selection.newcomer_factor``. 1 turns it off.
+        """
+        prior = self.s.selection.newcomer_factor
+        if prior >= 1:
+            return 1.0
+        ratios = []
+        for ts, cid, detail in self.journal.rows(
+            "SELECT ts, condition_id, detail FROM events WHERE kind = 'pick' AND ts <= ? "
+            "ORDER BY ts DESC LIMIT 20",
+            (now_ts - PICK_WINDOW_SECONDS,),
+        ):
+            live, n = self.journal.rows(
+                "SELECT AVG(est_daily), COUNT(*) FROM snapshots "
+                "WHERE condition_id = ? AND ts BETWEEN ? AND ?",
+                (cid, ts, ts + PICK_WINDOW_SECONDS),
+            )[0]
+            promised = float(detail or 0)
+            if promised > 0 and n >= 30:
+                ratios.append(live / promised)
+        if len(ratios) < 3:
+            return prior
+        return min(1.0, max(0.2, statistics.median(ratios)))
 
     # --- one quoting pass ----------------------------------------------------------
 
@@ -350,6 +422,7 @@ class Bot:
         self._check_cash_basis(cash, locked, exact, inventories)
         if self._cash_is_net:
             cash += locked
+        self._note_external_flow(cash, exact, ts)
         resting_mid = dict(self.last_mid)  # the mid while the filled orders were resting
         mids: dict[str, Decimal] = {}
         marks: dict[str, Decimal] = {}  # what held shares are worth (equity, exposure)
@@ -778,13 +851,14 @@ class Bot:
     def _snapshot(
         self, ts: float, market: MarketInfo, book: Any, mid: Decimal, resting: list[Order], inv: Inventory
     ) -> None:
-        mine = side_scores(((o.asset_id, o.side, o.price, o.size) for o in resting), market, mid)
-        others = competitor_scores(book, market, mid)  # the book is already without our orders
-        share = estimated_share(mine, others, float(mid))
+        at = scoring_mid(book, market, resting, mid)  # Polymarket's midpoint, our orders included
+        mine = side_scores(((o.asset_id, o.side, o.price, o.size) for o in resting), market, at)
+        others = competitor_scores(book, market, at)  # the book is already without our orders
+        share = estimated_share(mine, others, float(at))
         # The published rule without the planning cap (alone = the whole pool): with the
         # capped figure, the live payout tells apart "the cap is too careful" from "the rule
         # as we read it is wrong" (research/minute_report.py found pools empty for hours).
-        formula = estimated_share(mine, others, float(mid), max_share=1.0)
+        formula = estimated_share(mine, others, float(at), max_share=1.0)
         self._shares[market.condition_id] = (share, formula)
         bids = [
             o.price if o.asset_id == market.yes_asset else ONE - o.price
@@ -844,6 +918,7 @@ class Bot:
             if merged <= 0:
                 continue
             self.journal.event("merge", cid, str(merged))
+            self._flow_explained += merged  # pairs back into cash: not a deposit
             log.info("merged %s YES+NO pairs back into cash", merged)
             previous = self.last_inventory.get(cid)
             if previous is not None:  # a merge is not a fill

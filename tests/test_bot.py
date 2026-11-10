@@ -123,8 +123,9 @@ def test_daily_loss_limit_halts_and_cancels(setup):
     bot, client, exchange, journal, clock = setup
     bot.s.risk.max_daily_loss_usd = D(5)
     bot.s.risk.loss_check_passes = 1  # every reading counts (smoothing has its own test)
+    exchange._tokens = {YES: D(40)}  # held shares, worth $20 at 0.50
     run(bot.step())
-    exchange._cash -= D(10)  # simulate a loss
+    client.books[YES] = book(bids=(("0.29", 100),), asks=(("0.31", 100),))  # now worth $12: a real loss
     clock.t += 10
     run(bot.step())
     assert bot.halted
@@ -864,8 +865,9 @@ def test_a_loss_limit_halt_waits_for_the_next_utc_day_and_carries_on(tmp_path):
         bot._last_select = clock.t
 
     bot.select_markets = no_scan
+    exchange._tokens = {YES: D(40)}
     run(bot.step())
-    exchange._cash -= D(10)
+    client.books[YES] = book(bids=(("0.29", 100),), asks=(("0.31", 100),))  # held shares lose $8
     run(bot.run(max_steps=3))
     assert len(waits) >= 2  # waited through 23:00 into the next day
     assert not bot.halted
@@ -889,8 +891,9 @@ def test_a_halt_still_ends_the_run_when_resume_is_off(setup):
         bot._last_select = clock.t
 
     bot.select_markets = no_scan
+    exchange._tokens = {YES: D(40)}
     run(bot.step())
-    exchange._cash -= D(10)
+    client.books[YES] = book(bids=(("0.29", 100),), asks=(("0.31", 100),))  # held shares lose $8
     run(bot.run(max_steps=50))
     assert bot.halted
     assert journal.rows("SELECT COUNT(*) FROM snapshots")[0][0] == 2
@@ -1027,3 +1030,65 @@ def test_fills_inferred_while_the_feed_was_down_are_not_journaled_twice(setup):
     clock.t += 10
     run(bot.step())
     assert journal.rows("SELECT COUNT(*) FROM fills") == [(1,)]
+
+
+def test_deposits_and_withdrawals_move_the_loss_limit_with_them(setup):
+    """The limit watched the whole wallet: a withdrawal halted the bot, a deposit hid losses."""
+    bot, client, exchange, journal, clock = setup
+    bot.s.risk.max_daily_loss_usd = D(5)
+    bot.s.risk.loss_check_passes = 1
+    for _ in range(3):
+        run(bot.step())
+        clock.t += 10
+    exchange._cash -= D(20)  # withdrawal
+    for _ in range(3):
+        run(bot.step())
+        clock.t += 10
+    assert not bot.halted
+    assert journal.rows("SELECT detail FROM events WHERE kind = 'external_flow'") == [("-20.00",)]
+    exchange._cash += D(60)  # deposit
+    for _ in range(3):
+        run(bot.step())
+        clock.t += 10
+    assert bot.risk.day_start_equity == D(150)
+    exchange._tokens = {YES: D(40)}  # a real trading loss after the deposit still counts
+    bot.risk.shift_day_start(D(20))  # (the shares came from nowhere: count them as the day's start)
+    run(bot.step())
+    client.books[YES] = book(bids=(("0.29", 100),), asks=(("0.31", 100),))
+    clock.t += 10
+    run(bot.step())
+    assert bot.halted
+
+
+def test_a_restart_counts_money_moved_earlier_that_day(tmp_path):
+    from datetime import UTC, datetime
+
+    journal = Journal(tmp_path / "j.sqlite")
+    day = datetime(2026, 11, 10, tzinfo=UTC).timestamp()
+    journal.equity(day + 3600, 43.0, 0.0)
+    journal.event("external_flow", None, "50.00", ts=day + 7200)  # a deposit at 02:00
+    settings = Settings()
+    settings.risk.stop_file = str(tmp_path / "STOP")
+    client = FakeClient({YES: book()})
+    bot = Bot(
+        settings,
+        PaperExchange(client, D(93)),
+        client,
+        journal,
+        now=lambda: datetime(2026, 11, 10, 12, tzinfo=UTC),
+    )
+    assert bot.risk.day_start_equity == D(93)
+
+
+def test_the_newcomer_factor_is_learned_from_the_bots_own_picks(setup):
+    bot, client, exchange, journal, clock = setup
+    assert bot._newcomer_factor(clock.t) == 0.5  # the prior until 3 picks are measured
+    for k, (promised, paid) in enumerate([(20.0, 8.0), (10.0, 3.0), (30.0, 18.0), (40.0, 4.0)]):
+        cid, start = f"0x{k:064x}", clock.t + k * 4000
+        journal.event("pick", cid, f"{promised}", ts=start)
+        for i in range(40):
+            journal.snapshot(start + i * 10, cid, mid=0.5, est_daily=paid)
+    ratios = sorted([0.4, 0.3, 0.6, 0.1])
+    assert bot._newcomer_factor(clock.t + 20000) == pytest.approx((ratios[1] + ratios[2]) / 2)
+    bot.s.selection.newcomer_factor = 1.0
+    assert bot._newcomer_factor(clock.t + 20000) == 1.0  # off
