@@ -17,7 +17,9 @@ Read this first. It supersedes `research/BRIEFING.md`. §0 is the status at a gl
   ("reward share …: Polymarket x% | bot estimate y% (published rule z%)"); `pmm report` averages it per market.
   The first live hour should show whether the estimate is right, instead of waiting days for payouts.
   **PR #3** holds it. Every open question that docs or public data can answer was checked on 2026-11-10 (§7e).
-  A 5 h paper test of the final code (r9, 8d27aa6) runs 2026-11-10 01:26 → 06:26 UTC (§6, last subsection).
+  **5 h paper test of the final code (r10, 806aee4), 2026-11-10 02:20–07:20 UTC:** no crash, halt or false
+  deposit/withdrawal detection; estimated rewards +$2.94, trading −$3.50 (one fill, held at the end), **−$0.56**
+  per run; edge and no-edge identical (never alone in the band). Details: §6, last subsection.
 - **The payout question, mostly answered without money (§7f):** Polymarket paid **$85,088 in pUSD to 1,987
   wallets** for 2026-11-09 against **$71,662/day of listed pools** (8,766 markets): the pools are paid in full
   (the excess is presumably sponsored/holding rewards). Per wallet: median **$4.30**, 75th pct $14.69, 90th $70.77;
@@ -1181,11 +1183,36 @@ The same five configs as the night test, in `data/6h2/<name>/`, with the side sc
 - Same two configs in `data/r8/`. +$0.39 / +$0.36 of estimated rewards in 37 min, no fills, one recovered
   TransportError. 7 of 8 rescans lost the trade-tape replay to a timeout (§7f), so it was restarted as r9.
 
-### 5-hour test of the final code (r9), 2026-11-10 01:26 → 06:26 UTC (user request; hourly updates)
+### r9 (2026-11-10 01:26–02:20 UTC, code 8d27aa6): stopped for the scoring-midpoint fix
 
-- Code 8d27aa6, `data/r9/<run>-<segment>/`, configs `data/r9/<run>.toml` (all40 = `config.small.toml`, noedge40 =
-  `alone_band_fraction = 0`). Scratchpad `r9_launch.sh` (END in `r9_end`), `r9_status.py`, `pick_vs_live.py`.
-- Results: (filled in at the end)
+- +$0.86 of estimated rewards per run in 54 min, no fills. It quoted the lopsided "nomination odds" books whose
+  estimates the others-only midpoint inflated (§7h 1), so it was restarted as r10 on the final code.
+
+### 5-hour test of the final code (r10), 2026-11-10 02:20–07:20 UTC (user request; hourly updates)
+
+- Code 806aee4, `data/r10/<run>-1/`, configs `data/r10/<run>.toml` (all40 = `config.small.toml`, noedge40 =
+  `alone_band_fraction = 0`). Scratchpad `r10_launch.sh` (END in `r10_end`), `r10_status.py`, `pick_vs_live.py`;
+  a background watchdog checked both every minute (no alerts in 5 h).
+
+  | Run | Est. rewards | Uncapped rule | Trading | Total | Fills | Quoted | Markets |
+  |---|---|---|---|---|---|---|---|
+  | all40 | $2.94 | $3.42 | −$3.50 | **−$0.56** | 1 | 62% of passes | 9 |
+  | noedge40 | $2.94 | $3.42 | −$3.50 | **−$0.56** | 1 | 62% | 9 |
+
+  - Identical runs: the bot was never alone in the band, so edge quoting never applied. Still undecided.
+  - The one fill: 04:12, "Newsom's Democratic nomination odds dip to 8%" fell 0.665 → 0.60; the guard pulled but a
+    seller crossed the 0.62 bid in the same move (BUY 20 YES @ 0.62). The price slid to 0.44; the pause exits
+    offered the shares at the cheapest other seller all along (0.59 → 0.47) and none sold. Held at the end, marked
+    at 0.445 (book 0.44 / 0.45): −$3.50. These "nomination odds hit/dip X%" markets settle on another Polymarket
+    market's price, so they jump the moment it moves (like the excluded announcement markets). One fill is not
+    enough to exclude them; watch them in the live run.
+  - Estimated reward pace by hour: 02–03 $15.4/day, 03–04 $13.4, 04–05 $5.3, 05–06 $6.4, 06–07 $5.1, 07–08 $28.6
+    (Trump Truth Social posts, alone in its band).
+  - Newcomer factor: learned 0.2 (the clamp) from the first picks (live/promised 0.03–0.32), which cut switching
+    from every 10 min to 0–2 per hour. It then undervalued the Trump market (pick $6.28, paid $62.42 live): over
+    all 9 first picks the mean ratio was 1.61, the median far lower. The median keeps learning; worth revisiting
+    with live data.
+  - Robustness: 5 recovered TransportErrors, every rescan's trade-tape replay ran, no `external_flow` events.
 
 ## 7. Next steps (in order)
 
