@@ -101,7 +101,9 @@ def build(journal: Journal) -> list[MarketReport]:
                 if name == HORIZONS[-1][0]:
                     r.unmarked += 1
                 continue
-            later = journal.mid_at(cid, ts + seconds)
+            # at most 10 min past the horizon: after the bot left a market the next snapshot
+            # can be hours later, which is not a markout
+            later = journal.mid_at(cid, ts + seconds, within=600)
             if later is not None:
                 r.markouts[name] = r.markouts.get(name, 0.0) + direction * (later - yes_price) * size
     return sorted(reports.values(), key=lambda r: r.hours_quoted, reverse=True)

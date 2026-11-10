@@ -437,3 +437,29 @@ def test_a_market_that_paid_little_while_quoted_is_ranked_on_that():
     assert chosen[0].market.question == "Empty band?"
     chosen, _ = asyncio.run(scan(client, s, D(110), realized={"0x" + "aa" * 32: 0.5}))
     assert chosen[0].market.question == "Busy band?"  # it paid $0.50/day when we quoted it
+
+
+def test_live_scans_read_our_own_orders_after_the_books():
+    """Orders read at the start of a ~45 s scan went stale before the books were stripped."""
+    import asyncio
+    from decimal import Decimal as D
+
+    from pmm.config import Settings
+    from pmm.models import Order
+    from pmm.selector import scan
+    from tests.fakes import YES, FakeClient, book, reward_market
+
+    client = FakeClient(
+        {YES: book(bids=(("0.49", 30), ("0.48", 20)), asks=(("0.51", 30),))}, [reward_market()]
+    )
+    asked = []
+
+    async def own_orders():
+        asked.append(len(asked))
+        return [Order("mine", YES, "BUY", D("0.48"), D(20))]
+
+    s = Settings()
+    s.quoting.band_fraction = 0.5
+    _, evaluated = asyncio.run(scan(client, s, D(110), own_orders=own_orders))
+    assert asked == [0]
+    assert evaluated[0].book.bids[-1].price == D("0.49")  # our 0.48 bid stripped

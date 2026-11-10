@@ -168,12 +168,15 @@ def reconcile(
     tick: Decimal,
     requote_ticks: int = 1,
     size_tolerance: Decimal = Decimal("0.1"),
+    min_size: Decimal = Decimal(0),
 ) -> tuple[list[str], list[DesiredOrder]]:
     """(order ids to cancel, orders to place) to turn ``open_orders`` into ``desired``.
 
     An open order is kept when it is on the same asset and side, less than
     ``requote_ticks`` ticks from the wanted price and within ``size_tolerance`` of the
-    wanted size. Keeping orders avoids needless cancel/replace churn.
+    wanted size. Keeping orders avoids needless cancel/replace churn. An order partly
+    filled below ``min_size`` (the reward minimum) is replaced: it no longer scores, which
+    cut the market's reward to a third (one-sided) until the price moved a tick.
     """
     remaining = list(open_orders)
     to_place: list[DesiredOrder] = []
@@ -186,6 +189,7 @@ def reconcile(
                 and o.side == want.side
                 and abs(o.price - want.price) < tick * requote_ticks
                 and abs(o.size - want.size) <= want.size * size_tolerance
+                and (o.size >= min_size or want.size < min_size)
             ),
             None,
         )

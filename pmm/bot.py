@@ -119,6 +119,12 @@ class Bot:
         self._errors = 0
         self._scan_task: asyncio.Task | None = None  # a rescan running beside the quote loop
         self._fill_feed_failing = False
+        self._fallback_until = float("-inf")  # last pass whose fills were inferred from balances
+        # Whether the balance endpoint leaves out cash locked in our own BUY orders (None until
+        # seen): live, it could; equity would then drop by the quotes' cost and halt the bot.
+        self._cash_is_net: bool | None = None
+        self._cash_sample: tuple[Decimal, Decimal, dict] | None = None
+        self._guard_failing = False
         # the bot's latest pool-share estimate per market: (capped planning share, uncapped rule)
         self._shares: dict[str, tuple[float, float]] = {}
         self.smoother = RewardSmoother(settings.selection.smooth_scans)
@@ -150,6 +156,38 @@ class Bot:
         if first is not None:
             self.risk.resume_day(today.isoformat(), Decimal(str(first)))
             log.warning("daily loss limit carries on from today's first equity reading: $%.2f", first)
+
+    def _check_cash_basis(
+        self,
+        cash: Decimal,
+        locked: Decimal,
+        exact: list | None,
+        inventories: dict[str, Inventory],
+    ) -> None:
+        """Decide once whether ``cash()`` leaves out what our resting BUY orders lock.
+
+        Polymarket's docs don't say. Between two passes with no fill and no balance change,
+        placing or cancelling orders that lock $L moves the cash by -$L if it is net of
+        them, and not at all if it is the full balance.
+        """
+        held = {c: (inv.yes, inv.no) for c, inv in inventories.items()}
+        previous, self._cash_sample = self._cash_sample, (cash, locked, held) if exact == [] else None
+        if self._cash_is_net is not None or previous is None or exact != [] or previous[2] != held:
+            return
+        moved_lock, moved_cash = locked - previous[1], cash - previous[0]
+        if abs(moved_lock) < 5:
+            return
+        if abs(moved_cash + moved_lock) < Decimal("0.5"):
+            self._cash_is_net = True
+            log.warning(
+                "the balance leaves out cash locked in our orders: adding it back for equity and budgets"
+            )
+        elif abs(moved_cash) < Decimal("0.5"):
+            self._cash_is_net = False
+            log.info("the balance includes cash locked in our orders")
+
+    def _locked_in_orders(self) -> Decimal:
+        return sum((o.price * o.size for os in self.resting.values() for o in os if o.side == "BUY"), ZERO)
 
     def _usable_cash(self, cash: Decimal) -> Decimal:
         """Cash the bot may put to work: all of it, or up to ``capital.max_cash_usd`` of equity.
@@ -223,7 +261,9 @@ class Bot:
             chosen, evaluated = await scan(
                 self.data,
                 self.s,
-                self._usable_cash(await self.ex.cash()),
+                self._usable_cash(
+                    await self.ex.cash() + (self._locked_in_orders() if self._cash_is_net else ZERO)
+                ),
                 self.now(),
                 smoother=self.smoother,
                 incumbents=incumbents - stuck,
@@ -232,7 +272,7 @@ class Bot:
                 quote_share=quote_share,
                 realized=realized,
                 excluded_tagged=self._tagged[1],
-                own_orders=await self.ex.open_orders() if self.ex.live else None,
+                own_orders=self.ex.open_orders if self.ex.live else None,
             )
         except Exception as error:
             log.warning("market scan failed, keeping current markets: %s", error)
@@ -284,18 +324,32 @@ class Bot:
             if market.yes_asset in books:
                 books[market.yes_asset] = strip_orders(books[market.yes_asset], market, open_orders)
         cash = await self.ex.cash()
+        locked = sum((o.price * o.size for o in open_orders if o.side == "BUY"), ZERO)
         inventories: dict[str, Inventory] = {}
+        # Markets whose balance read failed this pass: not quoted, but still valued from the last
+        # good read. Dropping them counted their shares as $0, and a few failed reads in a row
+        # halted the bot on a phantom loss (pre-live audit, 2026-11-10).
+        stale: dict[str, Inventory] = {}
         for cid, market in list(markets.items()):
             try:
                 inventories[cid] = await self.ex.inventory(market)
             except Exception as error:  # one broken market must not stop the others
                 log.warning("skipping %s this pass, balance lookup failed: %s", cid, error)
                 del markets[cid]
+                if cid in self.last_inventory:
+                    stale[cid] = self.last_inventory[cid]
 
         exact = await self._exact_fills()  # paper fills happen while the books are read
         if early is not None:
             exact = [*early, *(exact or [])]
+        if exact is None:
+            self._fallback_until = ts
+        else:  # the feed reaches back 15 min: skip what the balances already recorded
+            exact = [f for f in exact if f[4] > self._fallback_until]
         await self._revive_late_fills(exact, markets, dust, books, inventories, open_orders)
+        self._check_cash_basis(cash, locked, exact, inventories)
+        if self._cash_is_net:
+            cash += locked
         resting_mid = dict(self.last_mid)  # the mid while the filled orders were resting
         mids: dict[str, Decimal] = {}
         marks: dict[str, Decimal] = {}  # what held shares are worth (equity, exposure)
@@ -316,11 +370,14 @@ class Bot:
         if exact:
             self._journal_exact_fills(exact, resting_mid)
 
+        stale_marks = {cid: self.last_mark[cid] for cid in stale if cid in self.last_mark}
         exposure = sum(
             (inv.exposure(marks.get(cid, Decimal("0.5"))) for cid, inv in inventories.items()), ZERO
-        )
+        ) + sum((stale[cid].exposure(m) for cid, m in stale_marks.items()), ZERO)
         inventory_full = exposure >= self.s.capital.max_total_inventory_usd
-        self._held_value = sum((inventories[cid].value(marks[cid]) for cid in markets if cid in marks), ZERO)
+        self._held_value = sum(
+            (inventories[cid].value(marks[cid]) for cid in markets if cid in marks), ZERO
+        ) + sum((stale[cid].value(m) for cid, m in stale_marks.items()), ZERO)
         buy_budget = self._usable_cash(cash) * Decimal(str(1 - self.s.capital.reserve_fraction))
         budgets = self._budgets(buy_budget)
 
@@ -405,7 +462,9 @@ class Bot:
                 budgets.get(cid, ZERO),
                 exit_only=exit_only,
             )
-            cancel_ids, to_place = reconcile(desired, mine, book.tick, self.s.quoting.requote_ticks)
+            cancel_ids, to_place = reconcile(
+                desired, mine, book.tick, self.s.quoting.requote_ticks, min_size=market.reward_min_size
+            )
             await self.ex.cancel(cancel_ids)
             kept = [o for o in mine if o.id not in cancel_ids]
             if self.guard_fired.get(cid, float("-inf")) >= ts:  # the guard fired during this pass
@@ -890,9 +949,11 @@ class Bot:
             handle = None
             try:
                 handle = await self.data.subscribe(MarketSpec(asset_ids=assets, custom_feature_enabled=True))
+                self._guard_failing = False
                 while not self.stopping and sorted(self.quoted_mid) == assets:
                     try:
-                        event = await asyncio.wait_for(handle.__anext__(), timeout=15)
+                        # short: a newly quoted market waits at most this long for its guard
+                        event = await asyncio.wait_for(handle.__anext__(), timeout=2)
                     except TimeoutError:
                         continue
                     for asset, best_bid, best_ask in _event_tops(event):
@@ -900,7 +961,10 @@ class Bot:
             except StopAsyncIteration:
                 pass
             except Exception as error:
-                log.debug("websocket guard reconnecting: %s", error)
+                # once per failure streak: a guard that never connects must be visible
+                level = logging.DEBUG if self._guard_failing else logging.WARNING
+                log.log(level, "websocket guard reconnecting: %s", error)
+                self._guard_failing = True
                 await asyncio.sleep(5)
             finally:
                 if handle is not None:

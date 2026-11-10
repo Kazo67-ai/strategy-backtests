@@ -147,11 +147,12 @@ class Journal:
         row = self.db.execute("SELECT equity FROM equity WHERE ts >= ? ORDER BY ts LIMIT 1", (ts,)).fetchone()
         return None if row is None else row[0]
 
-    def mid_at(self, condition_id: str, ts: float) -> float | None:
-        """First recorded mid at or after ``ts``."""
+    def mid_at(self, condition_id: str, ts: float, within: float | None = None) -> float | None:
+        """First recorded mid at or after ``ts`` (and no later than ``ts + within``)."""
+        end = float("inf") if within is None else ts + within
         row = self.db.execute(
-            "SELECT mid FROM snapshots WHERE condition_id = ? AND ts >= ? AND mid IS NOT NULL "
+            "SELECT mid FROM snapshots WHERE condition_id = ? AND ts >= ? AND ts <= ? AND mid IS NOT NULL "
             "ORDER BY ts LIMIT 1",
-            (condition_id, ts),
+            (condition_id, ts, end),
         ).fetchone()
         return None if row is None else row[0]

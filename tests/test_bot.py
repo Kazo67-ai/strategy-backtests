@@ -952,3 +952,78 @@ def test_the_reward_share_check_is_skipped_in_paper_mode(setup):
     run(bot.step())
     run(bot.check_reward_share())  # PaperExchange has no live share
     assert journal.rows("SELECT COUNT(*) FROM reward_shares") == [(0,)]
+
+
+# --- Opus audit (2026-11-10) ---------------------------------------------------------------
+
+
+def test_a_failed_balance_read_keeps_held_shares_in_equity(setup):
+    """Dropping the market valued its shares at $0: four failed reads halted on a phantom loss."""
+    bot, client, exchange, journal, clock = setup
+    bot.s.risk.max_daily_loss_usd = D(5)
+    run(bot.step())
+    exchange._tokens = {YES: D(20)}
+    exchange._cash -= D("9.60")
+    clock.t += 10
+    run(bot.step())
+    before = journal.rows("SELECT equity FROM equity ORDER BY ts DESC LIMIT 1")[0][0]
+
+    async def broken(m):
+        raise ConnectionError("proxy reset")
+
+    exchange.inventory = broken
+    for _ in range(6):
+        clock.t += 10
+        run(bot.step())
+    assert not bot.halted
+    assert journal.rows("SELECT equity FROM equity ORDER BY ts DESC LIMIT 1")[0][0] == pytest.approx(before)
+
+
+def test_a_balance_that_leaves_out_locked_cash_is_detected(setup):
+    """If Polymarket's balance excludes cash in our open BUYs, placing quotes must not read as a loss."""
+    bot, client, exchange, journal, clock = setup
+    bot.s.risk.max_daily_loss_usd = D(5)
+    bot.s.risk.loss_check_passes = 1
+    full_cash = exchange.cash
+
+    async def net_cash():
+        locked = sum((o.price * o.size for o in exchange._orders.values() if o.side == "BUY"), D(0))
+        return await full_cash() - locked
+
+    exchange.cash = net_cash
+    for _ in range(3):
+        run(bot.step())
+        clock.t += 10
+    assert bot._cash_is_net is True
+    assert not bot.halted
+    assert journal.rows("SELECT ROUND(equity, 2) FROM equity ORDER BY ts DESC LIMIT 1") == [(110.0,)]
+
+
+def test_a_full_balance_is_recognised_as_such(setup):
+    bot, client, exchange, journal, clock = setup
+    for _ in range(3):
+        run(bot.step())
+        clock.t += 10
+    assert bot._cash_is_net is False
+
+
+def test_fills_inferred_while_the_feed_was_down_are_not_journaled_twice(setup):
+    bot, client, exchange, journal, clock = setup
+    run(bot.step())
+    trade_ts = clock.t + 5
+    feed = {"fail": True}
+
+    async def drain():
+        if feed["fail"]:
+            raise ConnectionError("feed down")
+        return [(YES, "BUY", D("0.48"), D(20), trade_ts)]  # the feed reaches back 15 min
+
+    exchange.drain_fills = drain
+    exchange._tokens = {YES: D(20)}
+    exchange._cash -= D("9.60")
+    clock.t += 10
+    run(bot.step())  # inferred from the balance change
+    feed["fail"] = False
+    clock.t += 10
+    run(bot.step())
+    assert journal.rows("SELECT COUNT(*) FROM fills") == [(1,)]

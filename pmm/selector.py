@@ -13,6 +13,7 @@ import logging
 import re
 import statistics
 from collections import deque
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -387,7 +388,7 @@ async def scan(
     exclude_events: frozenset[str] = frozenset(),
     quote_share: dict[str, float] | None = None,
     excluded_tagged: frozenset[str] | None = None,
-    own_orders: list[Order] | None = None,
+    own_orders: list[Order] | Callable[[], Awaitable[list[Order]]] | None = None,
     realized: dict[str, float] | None = None,
 ) -> tuple[list[Candidate], list[Candidate]]:
     """Return (chosen, every evaluated candidate) using live public data."""
@@ -456,6 +457,8 @@ async def scan(
     others = [m for m in passing if not m.snipe and m.condition_id not in incumbents]
     shortlist = snipes + held + others[: sel.book_limit]
     books = await fetch_books(client, [m.yes_asset for m in shortlist]) if shortlist else {}
+    if callable(own_orders):  # read right after the books: the scan before them takes ~45 s
+        own_orders = await own_orders()
     if own_orders:  # live books show our orders; don't count ourselves as competition
         for m in shortlist:
             if m.yes_asset in books:

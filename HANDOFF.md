@@ -5,7 +5,7 @@ Read this first. It supersedes `research/BRIEFING.md`. §0 is the status at a gl
 
 ## 0. Status at a glance
 
-- **What exists:** a working Polymarket liquidity-reward market maker (`pmm`), paper and live modes, 192 offline tests,
+- **What exists:** a working Polymarket liquidity-reward market maker (`pmm`), paper and live modes, 199 offline tests,
   lint clean, CI green on Python 3.11 and 3.13. Small-account settings: `config.small.toml` (€40 / $43, one market).
 - **Pre-live review (2026-11-09 evening, §7d):** twelve live-only problems fixed (merge-check crash, missed reward
   payouts, the bot using the whole wallet, same-day restart lifting the loss limit, silent guard-cancel failure,
@@ -68,7 +68,7 @@ Read this first. It supersedes `research/BRIEFING.md`. §0 is the status at a gl
 - PR #1 (merged into `main`, up to b433e92) held the first working bot.
 - Branch `claude/serene-goldberg-h7f9yz` → **PR #2**, 75 commits, merged into `main` (72f3ad3).
 - Branch `claude/epic-knuth-t18z7t`: the pre-live review (§7d) on top of `main`; no PR yet.
-- Tests: `python -m pytest -q` (192 pass). Lint: `ruff check pmm tests && ruff format --check pmm tests`.
+- Tests: `python -m pytest -q` (199 pass). Lint: `ruff check pmm tests && ruff format --check pmm tests`.
   CI (`.github/workflows/tests.yml`) runs both on Python 3.11 and 3.13.
 - Commit as `Claude <noreply@anthropic.com>`; a stop hook flags any other identity. Squash agent branches when merging.
 - `data/` and `research/data/` are gitignored: paper journals and sampler databases stay in the container.
@@ -1373,6 +1373,45 @@ www.cs.cit.tum.de, www.reddit.com and old.reddit.com (403 to scripts). WebSearch
 - Reward-farming guides add nothing that changes the bot; one claims a "$1 minimum order value", but 843
   untouched whole-share orders under $1 rest on real books (probably market orders only). A dev.to write-up of a
   cloned reward bot: rewards and spread income positive, net negative after bugs and directional hits.
+
+## 7g. Two-agent review, 2026-11-10 (user request: "make sure it does everything correct")
+
+A research agent (GitHub bots, Polymarket docs) and a code-audit agent (Opus) reported; every finding was checked
+in the code before fixing. All fixes have tests that fail on the old code (199 pass).
+
+Code audit, fixed:
+1. **A failed balance read valued the market's shares at $0** (`step` dropped it from the pass): four failures in
+   a row halted the bot on a phantom loss. Now valued from the last good read (and counted in exposure), not quoted.
+2. **Partly filled orders below the reward size were kept** (`reconcile` size tolerance 10%): 18.5 of 20 shares
+   no longer scores, cutting the market to a third (one-sided). `reconcile(min_size=reward_min_size)` replaces them.
+3. **Live rescans stripped stale own orders** (read at the start of a ~45 s scan): `scan(own_orders=callable)`
+   reads them right after the books.
+4. **Guard gaps**: a newly quoted market waited up to 15 s for its subscription (now 2 s); connection failures
+   were DEBUG (now WARNING once per streak).
+5. **Fills inferred from balances while the fill feed was down were journaled again** when it came back (it
+   reaches back 15 min): fills up to the last inferred pass are skipped.
+6. **Markouts could use a snapshot hours later** (after leaving a market): now only within 10 min of the horizon.
+7. **Unverified assumption made safe**: whether `cash()` (Polymarket's balance) includes cash locked in our open
+   BUY orders. The docs don't say; if it doesn't, equity would drop ~$19 when quotes rest and halt the bot at once.
+   `Bot._check_cash_basis` decides on the first quiet pass after orders are placed (cash moves by -locked: net,
+   adds it back; does not move: full balance) and logs the answer.
+Documented, not changed: deposits and withdrawals move the daily loss limit (it watches the whole wallet):
+deposit before starting, don't move money while it runs (docs/GUIDE.md §3.7).
+Checked fine by the audit: quoting (200k-case fuzz: no crossing, band clamps, SELL ≤ held), budgets, reserve,
+`max_cash_usd`, merges, `adopt_positions`, `_resume_loss_limit`, `_wait_out_halt`, volatility confirmation, quiet
+hours, `GuardRef`, rescan vs `step()` concurrency, event-loop stalls (r9 pass gaps ≤ 10.4 s), SDK field types.
+
+Research (poly-maker by warproxxx, a public reward bot, not ours; its TIPS.md; quenos fork; Polymarket docs):
+- Consistent with our bot: quote exactly `rewardsMinSize` on thin books (poly-maker's worst loss was an oversized
+  bid in a gapped book); exit with resting orders, never market orders (taker fees and slippage); use the live book
+  for the loss limit, not the Data API positions (they lag); per-order handling of post-only rejections (we place
+  one order per call and retry next pass).
+- Rate limits (docs.polymarket.com/api-reference/trading-rate-limits.md): per-signer 40 orders/s (burst 60), 80
+  cancels/s; Cloudflare per IP: balance-allowance 200/10 s, /books 500/10 s, relayer 25/min. We use a few per pass.
+- Matching-engine restarts (trading/matching-engine.md): orders rejected, then two minutes of post-only mode;
+  announced ~2 days ahead on Polymarket's Telegram/Discord. The user should follow those announcements.
+- Open: the deposit-wallet order path (an issue in the older py-clob-client-v2) is untested from here:
+  `pmm latency --throwaway` on the user's machine, then the first live order, settle it.
 
 ## 8. File map
 

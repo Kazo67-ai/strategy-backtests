@@ -220,3 +220,14 @@ def test_report_shows_polymarket_live_share_beside_the_estimate():
     text = report.render(report.build(j), j)
     assert "Polymarket's live figure: 3.00% vs bot estimate 50.0% (published rule 100.0%)" in text
     assert "average of 2 checks" in text
+
+
+def test_markouts_ignore_snapshots_long_after_the_horizon():
+    j = Journal(":memory:")
+    j.market(market())
+    j.snapshot(0.0, CID, mid=0.50, est_daily=1.0)
+    j.snapshot(30.0, CID, mid=0.50, est_daily=1.0)
+    j.snapshot(90000.0, CID, mid=0.10, est_daily=1.0)  # back a day later
+    j.fill(Fill(CID, YES, "BUY", D("0.48"), D(20), D("0.50"), 30.0, "YES"))
+    (r,) = report.build(j)
+    assert "1h" not in r.markouts  # no snapshot within 10 min of the horizon
