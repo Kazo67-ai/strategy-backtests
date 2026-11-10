@@ -12,6 +12,7 @@ import dataclasses
 import logging
 import re
 import statistics
+import time
 from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -254,6 +255,10 @@ def evaluate(market: MarketInfo, book: Book, settings: Settings, deployable: Dec
         candidate.reasons.append(f"contested (our share {candidate.share:.0%})")
     if float(market.volume_24h) < sel.min_volume_24h:
         candidate.reasons.append(f"thin trading (${float(market.volume_24h):,.0f} in 24 h)")
+    if sel.max_volume_24h and float(market.volume_24h) > sel.max_volume_24h:
+        candidate.reasons.append(f"busy (${float(market.volume_24h):,.0f} traded in 24 h)")
+    if sel.max_daily_rate and float(market.daily_rate) > sel.max_daily_rate:
+        candidate.reasons.append(f"pool ${float(market.daily_rate):.0f}/day above max_daily_rate")
     if candidate.expected_daily < settings.selection.min_expected_daily_reward:
         candidate.reasons.append(
             f"~${candidate.expected_daily:.2f}/day < ${settings.selection.min_expected_daily_reward:.2f}"
@@ -488,8 +493,10 @@ async def scan(
     try:
         # Measured separately so the few-trade new pools don't use up the replay budget.
         eligible = [c for c in evaluated if c.eligible]
-        await measure_costs(client, [c for c in eligible if not c.market.snipe], settings)
-        await measure_costs(client, [c for c in eligible if c.market.snipe], settings)
+        await measure_costs(
+            client, [c for c in eligible if not c.market.snipe], settings, incumbents=incumbents
+        )
+        await measure_costs(client, [c for c in eligible if c.market.snipe], settings, incumbents=incumbents)
     except Exception as error:  # selection still works on reward estimates alone
         log.warning("trade-tape cost measurement failed: %s", error)
     # Candidates the replay didn't reach are unmeasured, not free: charge them the prior so
@@ -517,7 +524,11 @@ async def scan(
 
 
 async def measure_costs(
-    client: Any, candidates: list[Candidate], settings: Settings, days: float = 7
+    client: Any,
+    candidates: list[Candidate],
+    settings: Settings,
+    days: float = 7,
+    incumbents: frozenset[str] = frozenset(),
 ) -> None:
     """Replay the last ``days`` of real trades against our quotes for the best candidates.
 
@@ -544,6 +555,12 @@ async def measure_costs(
                 if attempt == 1:
                     log.info("trade tape of %s unavailable (%s): charged the prior", m.question[:50], error)
                     mids, prints = [], []
+        if sel.calm_minutes > 0 and m.condition_id not in incumbents:
+            since = time.time() - sel.calm_minutes * 60
+            recent = [p for t, p in mids if t >= since]
+            if len(recent) >= 2 and max(recent) - min(recent) >= r.vol_move_limit - 1e-9:
+                moved = max(recent) - min(recent)
+                c.reasons.append(f"moved {moved:.2f} in the last {sel.calm_minutes:g} min (just jumped)")
         if len(mids) < 120 or not prints:
             c.trading_daily, c.measured = -sel.unmeasured_cost_per_day, False
             if c.net_daily <= 0:

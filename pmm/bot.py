@@ -124,6 +124,7 @@ class Bot:
         self._scan_task: asyncio.Task | None = None  # a rescan running beside the quote loop
         self._fill_feed_failing = False
         self._fallback_until = float("-inf")  # last pass whose fills were inferred from balances
+        self._halt_day: Any = None  # UTC date of the loss-limit halt
         # Whether the balance endpoint leaves out cash locked in our own BUY orders (None until
         # seen): live, it could; equity would then drop by the quotes' cost and halt the bot.
         self._cash_is_net: bool | None = None
@@ -460,7 +461,9 @@ class Bot:
             mid = mids.get(cid)
             reason = None
             quiet = self.risk.quiet(now)
-            if quiet is not None:
+            if self.halted:  # the daily loss limit: no buys until 00:00 UTC, held shares still offered
+                reason = "daily loss limit reached: only selling held shares until 00:00 UTC"
+            elif quiet is not None:
                 reason = quiet
             elif book is None or mid is None:
                 reason = "no usable order book"
@@ -476,9 +479,8 @@ class Bot:
                     reason = "price jumped, checking it holds"
                 else:
                     reason = self.risk.blackout(market, now)
-            if (
-                quiet is None
-            ):  # a planned quiet spell says nothing about the market: keep it out of the stuck rule
+            if quiet is None and not self.halted:
+                # a planned quiet spell or a halt says nothing about the market: keep it out of the stuck rule
                 self._note_pause(cid, ts, reason, market)
             if reason is not None:
                 exits = []
@@ -556,11 +558,12 @@ class Bot:
 
         inventory_value = self._held_value + await self._dust_value(dust, books)
         self.journal.equity(ts, float(cash), float(inventory_value))
-        if self.risk.update_equity(cash + inventory_value, now):
-            log.error("halting: %s", self.risk.halted_reason)
+        if self.risk.update_equity(cash + inventory_value, now) and not self.halted:
+            log.error("halting: %s; only selling held shares until 00:00 UTC", self.risk.halted_reason)
             self.journal.event("halt", None, self.risk.halted_reason or "")
             self.halted = True
-            await self.ex.cancel_all()
+            self._halt_day = now.astimezone(UTC).date()
+            await self.ex.cancel_all()  # the next passes put sells for held shares back
         self.journal.commit()
 
     async def _revive_late_fills(
@@ -1126,27 +1129,17 @@ class Bot:
         except Exception:
             log.exception("market rescan failed, keeping current markets")
 
-    async def _wait_out_halt(self) -> bool:
-        """After the daily loss limit: no orders until 00:00 UTC, then carry on.
+    def _resume_after_halt(self) -> None:
+        """A new UTC day after a loss-limit halt: quote again.
 
-        The halt used to end the process, so an unattended run stayed off until someone
-        restarted it. Returns False if a STOP file ends the wait.
+        Until then the passes keep running in halt mode: no buys, held shares offered at the
+        cheapest other seller (a halt used to cancel those too, leaving up to ~$30 of shares
+        unmanaged until midnight).
         """
-        day = self.now().astimezone(UTC).date()
-        log.error("no orders until 00:00 UTC; the bot carries on then (STOP file or Ctrl+C to quit now)")
-        self.resting.clear()
-        self.quoted_mid.clear()
-        while self.now().astimezone(UTC).date() == day:
-            if self.risk.stop_requested():
-                log.info("STOP file found, shutting down")
-                return False
-            await self.record_rewards()
-            await asyncio.sleep(max(self.s.runtime.refresh_seconds, 0))
         self.halted = False
         self.risk.clear_halt()
         self.journal.event("resume_after_halt", None, "")
         log.warning("new UTC day: quoting again after yesterday's loss-limit halt")
-        return True
 
     async def run(self, max_steps: int | None = None) -> None:
         tasks = []
@@ -1160,8 +1153,11 @@ class Bot:
         steps = 0
         try:
             while True:
-                if self.halted and not (self.s.risk.resume_next_day and await self._wait_out_halt()):
-                    break
+                if self.halted:
+                    if not self.s.risk.resume_next_day:
+                        break
+                    if self.now().astimezone(UTC).date() != self._halt_day:
+                        self._resume_after_halt()
                 if self.risk.stop_requested():
                     log.info("STOP file found, shutting down")
                     break
@@ -1172,7 +1168,7 @@ class Bot:
                     else sel.reselect_minutes
                 )
                 scanning = self._scan_task is not None and not self._scan_task.done()
-                if self.clock() - self._last_select >= every * 60 and not scanning:
+                if self.clock() - self._last_select >= every * 60 and not scanning and not self.halted:
                     if self.markets or self.exiting:
                         self._scan_task = asyncio.create_task(self._rescan())
                     else:  # nothing to quote yet: wait for the scan

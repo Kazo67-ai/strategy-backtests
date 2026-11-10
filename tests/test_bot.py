@@ -1092,3 +1092,40 @@ def test_the_newcomer_factor_is_learned_from_the_bots_own_picks(setup):
     assert bot._newcomer_factor(clock.t + 20000) == pytest.approx((ratios[1] + ratios[2]) / 2)
     bot.s.selection.newcomer_factor = 1.0
     assert bot._newcomer_factor(clock.t + 20000) == 1.0  # off
+
+
+def test_a_halt_keeps_offering_held_shares_until_the_next_day(setup):
+    """A halt cancelled every order, held shares included: up to ~$30 sat unmanaged until 00:00."""
+    bot, client, exchange, journal, clock = setup
+    bot.s.risk.max_daily_loss_usd = D(5)
+    bot.s.risk.loss_check_passes = 1
+    exchange._tokens = {YES: D(40)}
+    run(bot.step())
+    client.books[YES] = book(bids=(("0.29", 100),), asks=(("0.31", 100),))  # a real loss: halt
+    clock.t += 10
+    run(bot.step())
+    assert bot.halted
+    clock.t += 10
+    run(bot.step())  # halt mode: sells only
+    orders = run(exchange.open_orders())
+    assert orders and all(o.side == "SELL" for o in orders)
+    assert {(o.asset_id, o.price) for o in orders} == {(YES, D("0.31"))}  # at the cheapest other seller
+
+
+def test_held_shares_join_the_others_best_price_inside_the_band(setup):
+    from pmm.models import Inventory
+    from pmm.quoting import QuoteParams, build_quotes
+
+    m = market()  # band 4c around 0.50
+    b = book(bids=(("0.49", 100),), asks=(("0.51", 100),))
+    # 10 shares: half a clip, so the inventory lean doesn't move the quote; our ask stays 0.52
+    orders = build_quotes(m, b, Inventory(yes=D(10)), QuoteParams(band_fraction=0.5), D(100))
+    sells = [o for o in orders if o.side == "SELL"]
+    assert sells == [type(sells[0])(YES, "SELL", D("0.51"), D(10), "exit")]  # not our wider 0.52 ask
+    far = book(bids=(("0.49", 100),), asks=(("0.60", 100),))  # the others' ask is outside the band
+    sells = [
+        o
+        for o in build_quotes(m, far, Inventory(yes=D(20)), QuoteParams(band_fraction=0.5), D(100))
+        if o.side == "SELL"
+    ]
+    assert sells[0].price < D("0.60")

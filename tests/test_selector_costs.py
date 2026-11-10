@@ -118,3 +118,17 @@ def test_one_markets_failed_trade_tape_does_not_stop_the_others():
     assert Flaky.calls == 2  # retried once
     assert not a.measured and a.trading_daily == -s.selection.unmeasured_cost_per_day
     assert b.measured and b.trading_daily < -2.0  # still replayed: its toxic tape shows
+
+
+def test_a_market_that_just_jumped_is_not_picked_but_a_quoted_one_stays():
+    """r10 picked Newsom 66 s after a 0.655 -> 0.81 move and was filled 31 s after quoting."""
+    jumpy = market(condition_id="0x" + "05" * 32, yes_asset="51", no_asset="52")
+    prices = tape(2000)[:-10] + [(NOW - timedelta(minutes=9 - i), D("0.60")) for i in range(10)]  # +10c
+    client = TapeClient(prices={"51": prices}, trades={})
+    s = Settings()
+    fresh = Candidate(jumpy, mid=D("0.6"), capital=D(19), expected_daily=3.0, competition=0.0)
+    asyncio.run(measure_costs(client, [fresh], s))
+    assert any("just jumped" in r for r in fresh.reasons)
+    kept = Candidate(jumpy, mid=D("0.6"), capital=D(19), expected_daily=3.0, competition=0.0)
+    asyncio.run(measure_costs(client, [kept], s, incumbents=frozenset({jumpy.condition_id})))
+    assert not any("just jumped" in r for r in kept.reasons)  # our own volatility pause covers it

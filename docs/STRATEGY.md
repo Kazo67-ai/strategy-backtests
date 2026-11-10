@@ -148,6 +148,8 @@ ranking tool, not a forecast: no queue and no real book.
 | `capital.max_markets` | Diversification vs thinner slices | 4 | Four min-size-20 quotes fit $88. Only the day's total has to reach $1 |
 | `selection.max_book_width` | Skip books much wider than the reward band | 3.0 | Wider books traded 7× worse on real data |
 | `selection.measure_limit`, `unmeasured_cost_per_day` | Trade-tape replay per scan; prior cost for markets without trades | 10 / $0.25 | Raise the prior if unmeasured markets keep losing |
+| `selection.calm_minutes` | Skip a market we don't quote yet if it moved `risk.vol_move_limit` this recently | 30 min | Jumps cluster: 32% are followed by another within 30 min vs 2.8% at random (2026-11-10 review) |
+| `selection.max_daily_rate`, `max_volume_24h` | Skip big pools / busy markets | 0 (off) | Pools ≥ $50/day were 9 of 9 jumpy and no market trading > $1k/day was calm (7 days, 304 markets); on test in the strict40 paper run |
 | `selection.newcomer_factor` | How much of a not-yet-quoted market's estimate to believe | 0.5, then the bot's own median of its last 20 picks | Picks paid 0.29–0.62 of their estimate in the next 30 min (r6–r8). 1 turns it off |
 | `capital.max_cash_usd` | How much of the wallet the bot may use | 0 (all) | Set it to the amount you mean to test with (43 in `config.small.toml`), so a larger deposit doesn't change the bot's behaviour |
 | `capital.reserve_fraction` | Safety cash vs reward-earning capital | 0.2 | Keep ≥ 0.15. The reserve lets the bot exit and requote after fills |

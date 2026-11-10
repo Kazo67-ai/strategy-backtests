@@ -103,12 +103,20 @@ def build_quotes(
 
     orders: list[DesiredOrder] = []
     buys: list[DesiredOrder] = []
+    # Held shares are offered at the others' best price when that sits inside the reward band
+    # and inside our quotes: they sell sooner and score more than at our normal, wider quote.
+    band = market.reward_max_spread
+    exit_bid, exit_ask = bid, ask
+    if book.best_bid is not None and bid < book.best_bid < ask and mid - book.best_bid < band:
+        exit_bid = book.best_bid
+    if book.best_ask is not None and bid < book.best_ask < ask and book.best_ask - mid < band:
+        exit_ask = book.best_ask
 
     # Bid side (gets longer YES): sell NO we hold, otherwise buy YES.
     sold = Decimal(0)
     if inventory.no >= market.min_order_size:
         sold = _shares(min(inventory.no, size))
-        orders.append(DesiredOrder(market.no_asset, "SELL", ONE - bid, sold, "exit"))
+        orders.append(DesiredOrder(market.no_asset, "SELL", ONE - exit_bid, sold, "exit"))
     if sold < size and not long_full and not exit_only:
         buys.append(DesiredOrder(market.yes_asset, "BUY", bid, size, "bid"))
 
@@ -116,7 +124,7 @@ def build_quotes(
     sold = Decimal(0)
     if inventory.yes >= market.min_order_size:
         sold = _shares(min(inventory.yes, size))
-        orders.append(DesiredOrder(market.yes_asset, "SELL", ask, sold, "exit"))
+        orders.append(DesiredOrder(market.yes_asset, "SELL", exit_ask, sold, "exit"))
     if sold < size and not short_full and not exit_only:
         buys.append(DesiredOrder(market.no_asset, "BUY", ONE - ask, size, "ask"))
 

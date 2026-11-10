@@ -195,8 +195,8 @@ def test_questions_about_past_or_imminent_dates_are_skipped():
     s = Settings()
     # built at the real time (the fake reward program starts a day before it); judged at `now`
     past = market_from_reward(reward_market(question="Shipping targeted in Hormuz on October 26, 2026?"), NOW)
-    soon = market_from_reward(reward_market(question="Senate odds on October 30?"), NOW)
-    later = market_from_reward(reward_market(question="Senate odds on November 9?"), NOW)
+    soon = market_from_reward(reward_market(question="Senate vote on October 30?"), NOW)
+    later = market_from_reward(reward_market(question="Senate vote on November 9?"), NOW)
     assert any("already decided" in r for r in prefilter(past, D("0.5"), s, now))
     assert any("already decided" in r for r in prefilter(soon, D("0.5"), s, now))
     assert prefilter(later, D("0.5"), s, now) == []
@@ -480,3 +480,26 @@ def test_markets_without_a_live_record_are_scaled_by_the_newcomer_factor():
     assert new.expected_daily == pytest.approx(new.raw_daily * 0.5) and new.raw_daily > 0
     _, (quoted,) = asyncio.run(scan(client, s, D(110), newcomer_factor=0.5, realized={CID: 1e9}))
     assert quoted.expected_daily == pytest.approx(quoted.raw_daily)  # its live record caps it instead
+
+
+def test_markets_settling_on_outside_odds_are_excluded_by_default():
+    from pmm.selector import prefilter
+
+    s = Settings()
+    for q in (
+        "Newsom's Democratic nomination odds hit 15% by December 31?",
+        "Will Kaito mindshare of X exceed 5%?",
+        "Will Polymarket launch a token by 2027?",
+    ):
+        assert "excluded keyword (fast market)" in prefilter(market(question=q), None, s, NOW)
+
+
+def test_optional_caps_on_pool_size_and_trading_volume():
+    from tests.fakes import market as fake_market
+
+    s = Settings()
+    s.quoting.band_fraction = 0.5
+    s.selection.max_daily_rate = 50
+    s.selection.max_volume_24h = 500
+    c = evaluate(fake_market(daily_rate=D(200), volume_24h=D(2000)), book(), s, D(100))
+    assert any("max_daily_rate" in r for r in c.reasons) and any("busy" in r for r in c.reasons)

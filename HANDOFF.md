@@ -5,7 +5,7 @@ Read this first. It supersedes `research/BRIEFING.md`. §0 is the status at a gl
 
 ## 0. Status at a glance
 
-- **What exists:** a working Polymarket liquidity-reward market maker (`pmm`), paper and live modes, 207 offline tests,
+- **What exists:** a working Polymarket liquidity-reward market maker (`pmm`), paper and live modes, 212 offline tests,
   lint clean, CI green on Python 3.11 and 3.13. Small-account settings: `config.small.toml` (€40 / $43, one market).
 - **Pre-live review (2026-11-09 evening, §7d):** twelve live-only problems fixed (merge-check crash, missed reward
   payouts, the bot using the whole wallet, same-day restart lifting the loss limit, silent guard-cancel failure,
@@ -70,7 +70,7 @@ Read this first. It supersedes `research/BRIEFING.md`. §0 is the status at a gl
 - PR #1 (merged into `main`, up to b433e92) held the first working bot.
 - Branch `claude/serene-goldberg-h7f9yz` → **PR #2**, 75 commits, merged into `main` (72f3ad3).
 - Branch `claude/epic-knuth-t18z7t`: the pre-live review (§7d) on top of `main`; no PR yet.
-- Tests: `python -m pytest -q` (207 pass). Lint: `ruff check pmm tests && ruff format --check pmm tests`.
+- Tests: `python -m pytest -q` (212 pass). Lint: `ruff check pmm tests && ruff format --check pmm tests`.
   CI (`.github/workflows/tests.yml`) runs both on Python 3.11 and 3.13.
 - Commit as `Claude <noreply@anthropic.com>`; a stop hook flags any other identity. Squash agent branches when merging.
 - `data/` and `research/data/` are gitignored: paper journals and sampler databases stay in the container.
@@ -1502,6 +1502,19 @@ switch selection to Polymarket's own figure, < 0.2 in 2+ markets stop after day 
 `alone_band_fraction = 0`; paid < $1 on a day estimated ≥ $5 → stop; two halts in 3 days or equity < $35 → stop;
 scale to €100 (max_cash_usd 110, 2–3 markets, $10 limit) after ≥ 5 paid days averaging ≥ $2. Run 24/7 (nights paid
 most in r6). Open: listed pools sum to $113k/day today vs $71.7k for 2026-11-09 (new pools; recheck the payout).
+
+## 7j. Fixes from the strategy review, 2026-11-10 (user: "implement the fixes")
+
+1. **Odds, mindshare and Polymarket-about-itself markets excluded** (`DEFAULT_EXCLUDES` and `config.small.toml`:
+   `" odds"`, `"mindshare"`, `"polymarket"`).
+2. **Calm check for markets we don't quote yet** (`selection.calm_minutes` 30): `measure_costs` skips a non-incumbent
+   whose public minute prices moved `risk.vol_move_limit` (3c) within the window. No extra API calls (the 7-day tape
+   download already has the prices). Only the top `measure_limit` candidates are checked.
+3. **A halt keeps selling held shares**: `step()` runs in halt mode (every market "paused" for the loss limit, so
+   `pause_exits` offers held shares at the cheapest other seller), no rescans, until the UTC date changes;
+   `_wait_out_halt` is gone. The halt itself still cancels everything once; the next pass puts the sells back.
+4. **Exits join the others' best price** when it lies inside the band and inside our quotes (`build_quotes`).
+Optional, off by default, on test: `selection.max_daily_rate` and `selection.max_volume_24h`.
 
 ## 8. File map
 

@@ -98,6 +98,12 @@ DEFAULT_EXCLUDES = [
     "quarterly earnings",
     "comp sales",
     "comparable sales",
+    # Markets on someone's "odds" (they settle on PredictionMarketOdds.com hourly values), mindshare
+    # scores and Polymarket itself: 32 odds markets jumped 5c+ 129 times in 3 days, only 5% with
+    # their underlying market; three $200/day ones won r9/r10's ranking and gave r10's only loss.
+    " odds",
+    "mindshare",
+    "polymarket",
 ]
 
 
@@ -192,6 +198,12 @@ class SelectionSettings:
     snipe_reselect_minutes: float = 10
     snipe_max_inventory_usd: Decimal = Decimal(10)
     measure_limit: int = 10  # best candidates whose last 7 days of trades are replayed
+    # Skip a market we don't quote yet if its price moved vol_move_limit within this many minutes:
+    # jumps cluster (32% are followed by another within 30 min vs 2.8% at random), and a just-picked
+    # market has no volatility history of ours (r10 picked Newsom 66 s after a 15c move). 0 = off.
+    calm_minutes: float = 30
+    max_daily_rate: float = 0.0  # skip pools paying more than this $/day (0 = off; big new pools jump)
+    max_volume_24h: float = 0.0  # skip markets trading more than this $ in 24 h (0 = off; busy = jumpy)
     unmeasured_cost_per_day: float = 0.25  # charged when a market has no trade history
 
 
