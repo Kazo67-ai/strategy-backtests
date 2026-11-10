@@ -17,7 +17,13 @@ Read this first. It supersedes `research/BRIEFING.md`. §0 is the status at a gl
   ("reward share …: Polymarket x% | bot estimate y% (published rule z%)"); `pmm report` averages it per market.
   The first live hour should show whether the estimate is right, instead of waiting days for payouts.
   **PR #3** holds it. Every open question that docs or public data can answer was checked on 2026-11-10 (§7e).
-  A 5 h paper test of the final code (r8) runs from 2026-11-10 ~01:00 UTC (§6, last subsection).
+  A 5 h paper test of the final code (r9, 8d27aa6) runs 2026-11-10 01:26 → 06:26 UTC (§6, last subsection).
+- **The payout question, mostly answered without money (§7f):** Polymarket paid **$85,088 in pUSD to 1,987
+  wallets** for 2026-11-09 against **$71,662/day of listed pools** (8,766 markets): the pools are paid in full
+  (the excess is presumably sponsored/holding rewards). Per wallet: median **$4.30**, 75th pct $14.69, 90th $70.77;
+  **74% got ≥ $2**. The earlier "$0.16 per market per day" came from wallets found through fills, not farmers.
+  The bot's live estimate was recomputed by hand from the docs' formula and matches (9.6% vs 9.8%). Its
+  *pick-time* estimates run 2–3x above what the market then pays (§7f).
 - **Paper results on Polymarket's real books** (estimated rewards + trading P&L from real prints; §6 has every run):
 
   | Test | Window | Recommended setup (all fixes, €40) | Best variant |
@@ -1168,7 +1174,18 @@ The same five configs as the night test, in `data/6h2/<name>/`, with the side sc
   r5 and lost r6, still open). Scratchpad `r7_launch.sh` (END=unix end time; relaunches dead runs as new segments)
   and `r7_status.py` (per run: estimated rewards, uncapped rule, trading = equity change, fills, halts, errors).
 - Stopped after 22 min (21:08 UTC) when the session's worker restarted: +$0.15 of estimated rewards each, no
-  fills, no errors, identical (both alone in the same markets). Superseded by r8 on the final code.
+  fills, no errors, identical (both alone in the same markets). Superseded by r8.
+
+### r8 (2026-11-10 00:49–01:26 UTC, code 828de96): stopped for the trade-tape fix
+
+- Same two configs in `data/r8/`. +$0.39 / +$0.36 of estimated rewards in 37 min, no fills, one recovered
+  TransportError. 7 of 8 rescans lost the trade-tape replay to a timeout (§7f), so it was restarted as r9.
+
+### 5-hour test of the final code (r9), 2026-11-10 01:26 → 06:26 UTC (user request; hourly updates)
+
+- Code 8d27aa6, `data/r9/<run>-<segment>/`, configs `data/r9/<run>.toml` (all40 = `config.small.toml`, noedge40 =
+  `alone_band_fraction = 0`). Scratchpad `r9_launch.sh` (END in `r9_end`), `r9_status.py`, `pick_vs_live.py`.
+- Results: (filled in at the end)
 
 ## 7. Next steps (in order)
 
@@ -1310,7 +1327,7 @@ public data, or a throwaway empty wallet for read-only and cancel-only calls (no
 | Live reward share units | `/rewards/user/percentages`: "real-time percentages", example `20` = 20% | The bot already reads it as 0–100 |
 | Minimum order size | Book `min_order_size` = **shares** (place-orders guide). market-details calls it "USDC notional", which is wrong: of 35,365 real book levels, 3,817 hold ≥ 5 shares worth < $5, only 46 hold < 5 shares | The bot is right |
 | Unified book | 40 of 40 markets: the YES asks are exactly the NO bids mirrored | The bot is right |
-| Reward token | Every pool pays in **USDC.e** (0x2791…4174; 3,000 of 3,000), not pUSD. Wrapping: CollateralOnramp `wrap()` (concepts/pusd.md) | Rewards sit beside the trading cash; `earnings` now logs this once at INFO; no auto-wrap (moves money, untestable here) |
+| Reward token | Reward configs list USDC.e (0x2791…4174) as their asset, but **payouts arrive as pUSD**, the trading cash: 12 of 12 real reward transfers checked on-chain, and the whole 2026-11-09 payout | Nothing to convert; the reward-token warning was removed |
 | Account trades | `/data/trades`: `after` is Unix seconds; **`maker_address` is required** | Fixed: `drain_fills` passes the wallet (a deposit wallet's trades could otherwise be looked up under the signer) |
 | Cancel one market | `OrderMarketCancelParams` requires **market and asset_id** (market-only is accepted, but the docs don't say it reaches both tokens) | Fixed: `cancel_market` cancels per token |
 | Balance cache | `/balance-allowance/update` "forces an update … from the blockchain" | Confirms the post-merge refresh (§7d 10) |
@@ -1321,6 +1338,41 @@ public data, or a throwaway empty wallet for read-only and cancel-only calls (no
 All of `LiveExchange`'s reads and cancels ran against the real server from the cloud with a throwaway wallet
 (fill feed with maker_address, per-token cancel, open orders, live reward share, earnings, cash, inventory): all OK.
 Placing orders can't be tested here (geoblocked); `pmm latency --throwaway` on the user's machine covers it.
+
+## 7f. Payout reality check and estimate audit (2026-11-10, with the research hosts allowed)
+
+New hosts allowed by the user in the Default environment: www.cftc.gov, www.polymarketexchange.com, github.com,
+raw.githubusercontent.com, dev.to, medium.com (403 to scripts), startpolymarket.com, 0xinsider.com,
+www.cs.cit.tum.de, www.reddit.com and old.reddit.com (403 to scripts). WebSearch works regardless.
+
+- **Size-adjusted midpoint**: Polymarket US's CFTC rule filing (cftc.gov rules11032642173.pdf, §6.C) defines it:
+  walk bids from the best price down and offers up until the cumulative size reaches the Target Size; the mean
+  of those two prices is the Size-Adjusted Midpoint. That is `rewards.adjusted_mid`. (The US program scores
+  differently otherwise: per-second snapshots, a discount factor per tick, a book-wide max-spread test whose
+  failing seconds are forfeited, and optional volume-based caps.) Likely the same definition on the main site,
+  so the "prime suspect" of §0 is probably not the explanation.
+- **Pools are paid in full.** All pUSD the reward payers (0x2c2795ea…a709 $84,800, 0xdd8db71c…9e8b $288) sent
+  between 00:00 and 01:20 UTC on 2026-11-10 (polygon.drpc.org eth_getLogs, 100-block chunks: the free plan only
+  allows that, and only for the last ~4 h): **$85,088.19 to 1,987 wallets** (2,167 transfers, payout ~00:15 UTC).
+  Listed pools for that day: **$71,661.55** over 8,766 markets. Per wallet: 25th pct $1.97, median $4.30, 75th
+  $14.69, 90th $70.77, 95th $181, 99th $720; ≥ $2: 74%, ≥ $15: 25%, ≥ $100: 8% (sharing $66.5k). A TUM master's
+  thesis (2025) counted $9.3M paid Nov 2023–Jul 2025 (peak $242k/week), so the program has grown. Scripts:
+  scratchpad `payout_today.py`, `pool_sum.py`, `find_distributor.py` (not in the repo).
+- **Bot estimate audit** (r8, Ornn RTX 6000 $1.50–1.75, pool $113, v 6.5c, min 20, our 0.57/0.63 around 0.60):
+  recomputed from the docs' formula on the live book (with our quotes in it for the size-adjusted mid): 9.6% =
+  $10.86/day vs the bot's 9.8% = $10.68. Midpoint and per-side scores (5.80) identical. Depending on how the
+  others split across sides (unknown from the public book), $8.02–16.83/day.
+- **Pick-time estimates are 2–3x high** (`pick_vs_live.py`): live estimate over the 30 min after each pick /
+  pick estimate = 0.38–0.62 for first picks (r7/r8, n = 5) and 0.06–0.64 for re-picks of a quoted market (n = 5);
+  r6 had $400 → $114 (0.29). Markets look best at the moment they win the ranking and then get more crowded. The
+  paper reward totals use the live estimate, not the pick estimate, so earlier paper results aren't inflated by
+  this; ranking and switching are noisy. No fix yet: the data don't show new markets more inflated than kept ones.
+- **Trade-tape bug (fixed, 8d27aa6):** one slow download abandoned the 7-day replay for every later candidate
+  (7 of 8 r8 rescans picked with no cost check). Now per market, one retry, then only that market gets the prior:
+  a real scan replayed 17 candidates instead of 1.
+- Reward-farming guides add nothing that changes the bot; one claims a "$1 minimum order value", but 843
+  untouched whole-share orders under $1 rest on real books (probably market orders only). A dev.to write-up of a
+  cloned reward bot: rewards and spread income positive, net negative after bugs and directional hits.
 
 ## 8. File map
 
