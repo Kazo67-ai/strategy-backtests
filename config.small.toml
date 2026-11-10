@@ -29,9 +29,9 @@ requote_ticks = 1           # move an order only when the target is this many ti
 band_choices = [0.4, 0.6]   # per market: the closest wins unless its real trades say otherwise
 
 [selection]
-min_expected_daily_reward = 0.25  # per market
+min_expected_daily_reward = 2.5   # per market: pick estimates run 2-3x high and a day under $1 isn't paid
 min_total_daily_reward = 1.0      # a day pays out only if all markets together earn >= $1
-min_hours_to_end = 72             # resolution approaching = information arriving
+min_hours_to_end = 720            # 30 days: shorter-dated markets were jumpy (2-17% calm vs 17-20% at 60+ days); strict40 test
 min_mid = 0.10
 max_mid = 0.90
 max_one_day_change = 0.10         # skip markets that moved more than this in 24h
@@ -40,7 +40,7 @@ book_limit = 150
 # Fast markets where professional latency wins. Remove an entry only with data.
 # "temperature": weather markets lost on real trades in research/weather.py.
 # " released by ", " released on ", " debut ": AI-model release/debut markets are toxic (research/BEST_MARKETS.md).
-exclude_keywords = ["up or down", "bitcoin", "ethereum", "solana", "xrp", " vs. ", " vs ", "o/u", "spread:", "temperature", " released by ", " released on ", " released between ", " release by ", " eliminated ", " debut ", " advance to the ", "round of 16", "round of 32", "quarterfinal", "semifinal", " singles ", " doubles ", "win the match", "launch a token", "appear at", "halftime", "approval rating", "#1 ", "#2 ", " song", "billboard", "spotify", "steam ", "app store", "netflix", "top seller", "box office", "monthly listeners", "ai lab", "best ai", "ai model", "largest company", "chinese ai", "-to-video", "-to-image", "text-to-", "ceasefire", "houthi", "putin", "israel x iran", "ben gurion", "airlines suspend", "hezbollah", "military action", "lebanon", "target israel", "hamas", "airstrike", "invade", "invasion", "quarterly earnings", "comp sales", "comparable sales", " odds", "mindshare", "polymarket"]
+exclude_keywords = ["up or down", "bitcoin", "ethereum", "solana", "xrp", " vs. ", " vs ", "o/u", "spread:", "temperature", " released by ", " released on ", " released between ", " release by ", " eliminated ", " debut ", " advance to the ", "round of 16", "round of 32", "quarterfinal", "semifinal", " singles ", " doubles ", "win the match", "launch a token", "appear at", "halftime", "approval rating", "#1 ", "#2 ", " song", "billboard", "spotify", "steam ", "app store", "netflix", "top seller", "box office", "monthly listeners", "ai lab", "best ai", "ai model", "largest company", "chinese ai", "-to-video", "-to-image", "text-to-", "ceasefire", "houthi", "putin", "israel x iran", "ben gurion", "airlines suspend", "hezbollah", "military action", "lebanon", "target israel", "hamas", "airstrike", "invade", "invasion", "quarterly earnings", "comp sales", "comparable sales", " odds", "mindshare", "polymarket", " between ", " dip", "hit $", "inflation", "cpi", "at least"]
 # Polymarket tags to skip entirely (live sports move faster than any guard)
 exclude_tag_slugs = ["sports", "esports"]
 # Specialise: only markets whose question contains one of these words.
@@ -49,7 +49,7 @@ pinned_condition_ids = []
 reselect_minutes = 60
 max_book_width = 3.0              # skip books whose spread exceeds this many reward bands
 max_others_spread = 0             # skip books whose others' spread exceeds this price (e.g. 0.30; 0 = off: wide books paid)
-skip_dates_within_hours = 72      # skip questions about a date that is past or this close (0 = off)
+skip_dates_within_hours = 720     # skip questions about a date within 30 days
 max_paused_fraction = 0.5         # swap out a market paused more than half of the last...
 paused_window_minutes = 30        # ...30 minutes (stuck in volatility pauses)
 stuck_exclude_minutes = 60        # keep a stuck market and its event's siblings out this long
@@ -75,6 +75,8 @@ snipe_reselect_minutes = 10       # how often to look for new pools
 snipe_max_inventory_usd = 10
 measure_limit = 10                # replay 7 days of real trades for the best candidates
 calm_minutes = 30                 # skip a new market whose price moved 3c within this many minutes (0 = off)
+max_daily_rate = 50               # skip pools above $50/day (9 of 9 sampled were jumpy)
+max_volume_24h = 1000             # skip markets trading over $1k/day (none of 16 was calm)
 unmeasured_cost_per_day = 0.25    # charged when a market has no trade history
 
 [risk]

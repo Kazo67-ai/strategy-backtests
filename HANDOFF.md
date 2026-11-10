@@ -19,7 +19,10 @@ Read this first. It supersedes `research/BRIEFING.md`. §0 is the status at a gl
   **PR #3** holds it. Every open question that docs or public data can answer was checked on 2026-11-10 (§7e).
   **5 h paper test of the final code (r10, 806aee4), 2026-11-10 02:20–07:20 UTC:** no crash, halt or false
   deposit/withdrawal detection; estimated rewards +$2.94, trading −$3.50 (one fill, held at the end), **−$0.56**
-  per run; edge and no-edge identical (never alone in the band). Details: §6, last subsection.
+  per run; edge and no-edge identical (never alone in the band). Details: §6.
+- **Stricter selection A/B (r11, 4.1 h):** strict +$2.26 (no fills) vs +$0.48 (one loss in a "between/inflation"
+  market); both losing fills of r10–r11 were in types the strict rules skip. The strict rules are now the default in
+  `config.small.toml`.
 - **The payout question, mostly answered without money (§7f):** Polymarket paid **$85,088 in pUSD to 1,987
   wallets** for 2026-11-09 against **$71,662/day of listed pools** (8,766 markets): the pools are paid in full
   (the excess is presumably sponsored/holding rewards). Per wallet: median **$4.30**, 75th pct $14.69, 90th $70.77;
@@ -1213,6 +1216,27 @@ The same five configs as the night test, in `data/6h2/<name>/`, with the side sc
     all 9 first picks the mean ratio was 1.61, the median far lower. The median keeps learning; worth revisiting
     with live data.
   - Robustness: 5 recovered TransportErrors, every rescan's trade-tape replay ran, no `external_flow` events.
+
+### Stricter selection A/B (r11), 2026-11-10 10:38–14:44 UTC (planned 5 h; cut at 4.1 h)
+
+- Code 48ac04f (§7j fixes). `data/r11/all40` = `config.small.toml` as it was; `strict40` = + 30 days to resolution,
+  no questions dated within 30 days, pools ≤ $50/day, ≤ $1k traded/day, estimate ≥ $2.50/day, and the keywords
+  " between ", " dip", "hit $", "inflation", "cpi", "at least" (the farmer study's rules, §7i). Both runs stopped at
+  14:44 when the container lost its network (the stream logged "connect call failed" to the local proxy) and the
+  session's worker restarted; the bot itself didn't crash.
+
+  | Run | Est. rewards | Trading | Total | Fills | Quoted | Markets |
+  |---|---|---|---|---|---|---|
+  | all40 | $1.97 | −$1.49 | **+$0.48** | 1 | 63% of passes | 9 |
+  | strict40 | $2.26 | $0.00 | **+$2.26** | 0 | 95% | 8 |
+
+  - all40's fill: 13:09, "Brazil's Annual Inflation in 2026 between 5.50% and 5.99%" jumped 0.289 → 0.39; BUY 20 NO
+    @ 0.679, held at the end (−$1.49). A strict-excluded type ("between", "inflation"), like r10's odds-market fill:
+    both losing fills of r10–r11 were in markets the strict rules skip.
+  - strict40 sat in long-dated, calm markets (JD Vance resigns by 2027, Aguascalientes 2027 congress, Super Bowl
+    attendance, 2-year Treasury yield), paused far less (95% quoted vs 63%) and earned more rewards.
+  - Pick vs live (pick_vs_live.py): strict first picks paid 2.13x their (newcomer-discounted) estimate, all40 0.67x.
+  - **Adopted:** the strict rules are now in `config.small.toml` (the recommended live start).
 
 ## 7. Next steps (in order)
 
