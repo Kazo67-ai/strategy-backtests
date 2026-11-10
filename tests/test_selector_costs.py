@@ -90,3 +90,31 @@ def test_measured_trading_cost_ranks_by_net_and_rejects_toxic_markets():
     assert not b.measured and b.trading_daily == -s.selection.unmeasured_cost_per_day
     assert b.net_daily == 1.5 - 0.25 and b.eligible
     assert b.daily_return > a.daily_return
+
+
+def test_one_markets_failed_trade_tape_does_not_stop_the_others():
+    """2026-11-10: a timeout on one download abandoned the replay for every later candidate."""
+    first = market(condition_id="0x" + "03" * 32, yes_asset="31", no_asset="32")
+    second = market(condition_id="0x" + "04" * 32, yes_asset="41", no_asset="42")
+    dumps = [
+        NS(asset_id="41", side="SELL", price=D("0.30"), size=D(20), timestamp=NOW - timedelta(minutes=m))
+        for m in range(30, 1900, 60)
+    ]
+
+    class Flaky(TapeClient):
+        calls = 0
+
+        def list_price_history(self, *, asset_id, **kw):
+            if asset_id == "31":
+                Flaky.calls += 1
+                raise TimeoutError("request timed out")
+            return super().list_price_history(asset_id=asset_id, **kw)
+
+    client = Flaky(prices={"41": tape(2000, step="0.0001")}, trades={second.condition_id: dumps})
+    a = Candidate(first, mid=D("0.5"), capital=D(19), expected_daily=3.0, competition=0.0)
+    b = Candidate(second, mid=D("0.5"), capital=D(19), expected_daily=2.0, competition=0.0)
+    s = Settings()
+    asyncio.run(measure_costs(client, [a, b], s))
+    assert Flaky.calls == 2  # retried once
+    assert not a.measured and a.trading_daily == -s.selection.unmeasured_cost_per_day
+    assert b.measured and b.trading_daily < -2.0  # still replayed: its toxic tape shows

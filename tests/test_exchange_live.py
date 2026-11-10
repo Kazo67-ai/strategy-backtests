@@ -79,29 +79,6 @@ def test_v2_position_ids_are_told_apart_by_the_id_itself():
     assert is_v2_asset("111")  # no bits in the reserved range
 
 
-def test_rewards_in_another_token_than_the_trading_cash_are_flagged(caplog):
-    import asyncio
-    import logging
-
-    caplog.set_level(logging.INFO)
-    from types import SimpleNamespace as NS
-
-    from pmm.exchange import LiveExchange
-
-    pusd, other = "0xC011a7E12a19f7B1f670d46F03B03f3342E82DFB", "0x2791bca1f2de4661ed88a30c99a7a9449aa84174"
-
-    class Client:
-        _ctx = NS(environment_config=NS(collateral_token=pusd))
-
-        def list_user_earnings_for_day(self, *, date):
-            return _Items([NS(condition_id="0xc1", earnings=D("1.5"), asset_address=other)])
-
-    ex = LiveExchange(Client())
-    assert asyncio.run(ex.earnings("2026-11-10")) == {"0xc1": D("1.5")}
-    assert ex.reward_assets == {other}
-    assert "not in pUSD" in caplog.text
-
-
 def test_a_merge_asks_polymarket_to_reread_our_balances():
     import asyncio
     from types import SimpleNamespace as NS

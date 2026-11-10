@@ -90,8 +90,6 @@ class LiveExchange:
         self._since = time.time()
         self._newest_trade = self._since
         self._seen_trades: set[str] = set()
-        self.reward_assets: set[str] = set()  # tokens rewards were paid in
-        self._warned_reward_asset = False
 
     @classmethod
     async def connect(cls, secrets: Secrets) -> LiveExchange:
@@ -275,34 +273,16 @@ class LiveExchange:
         return parse_maker_fills(trades, wallet.lower(), self._since, self._seen_trades)
 
     async def earnings(self, date: str) -> dict[str, Decimal]:
-        """Liquidity rewards paid for one UTC day (YYYY-MM-DD), per market."""
+        """Liquidity rewards paid for one UTC day (YYYY-MM-DD), per market.
+
+        Payouts arrive as pUSD, the trading cash, a few minutes after 00:00 UTC (on-chain,
+        2026-11-10), even though reward configs list USDC.e as their asset.
+        """
         totals: dict[str, Decimal] = {}
-        collateral = self.collateral_token()
         async for row in self.client.list_user_earnings_for_day(date=date).iter_items():
             key = str(row.condition_id)
             totals[key] = totals.get(key, ZERO) + Decimal(row.earnings)
-            asset = str(getattr(row, "asset_address", "") or "").lower()
-            if asset:
-                self.reward_assets.add(asset)
-            if asset and collateral and asset != collateral and not self._warned_reward_asset:
-                self._warned_reward_asset = True
-                # Every reward pool pays in USDC.e (0x2791...4174; 3,000 of 3,000 checked on
-                # 2026-11-10); trading uses pUSD. Wrapping is the CollateralOnramp contract
-                # (docs.polymarket.com/concepts/pusd). With max_cash_usd set it changes nothing.
-                log.info(
-                    "rewards are paid in token %s (USDC.e), not in pUSD (%s), the cash the bot trades "
-                    "with: they sit beside it in the wallet until wrapped into pUSD",
-                    asset,
-                    collateral,
-                )
         return totals
-
-    def collateral_token(self) -> str:
-        """Address of the token the bot trades with (pUSD), lower case; "" if unknown."""
-        try:
-            return str(self.client._ctx.environment_config.collateral_token).lower()
-        except AttributeError:
-            return ""
 
     async def close(self) -> None:
         await self.client.close()

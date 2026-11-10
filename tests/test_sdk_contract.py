@@ -124,4 +124,4 @@ def test_sdk_internals_we_lean_on_exist():
     assert is_v2_position_id("111") and not is_v2_position_id("7" * 77)
     assert {"id", "matched_at", "maker_orders", "status"} <= set(ClobTrade.model_fields)
     assert {"maker_address", "asset_id", "side", "price", "matched_amount"} <= set(MakerOrder.model_fields)
-    assert "asset_address" in UserEarning.model_fields
+    assert "earnings" in UserEarning.model_fields

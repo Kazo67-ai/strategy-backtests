@@ -518,8 +518,18 @@ async def measure_costs(
     ranked = sorted(candidates, key=lambda c: c.daily_return, reverse=True)[: sel.measure_limit]
     for c in ranked:
         m = c.market
-        mids = minute_grid(await price_points(client, m.yes_asset, days))
-        prints = await trade_prints(client, m.condition_id, m.yes_asset, days, limit=4000)
+        # One market's slow download used to abandon the replay for every candidate after it
+        # (7 of 8 rescans on 2026-11-10 picked markets with no cost check): retry it once,
+        # then charge just that market the prior.
+        for attempt in range(2):
+            try:
+                mids = minute_grid(await price_points(client, m.yes_asset, days))
+                prints = await trade_prints(client, m.condition_id, m.yes_asset, days, limit=4000)
+                break
+            except Exception as error:
+                if attempt == 1:
+                    log.info("trade tape of %s unavailable (%s): charged the prior", m.question[:50], error)
+                    mids, prints = [], []
         if len(mids) < 120 or not prints:
             c.trading_daily, c.measured = -sel.unmeasured_cost_per_day, False
             if c.net_daily <= 0:
