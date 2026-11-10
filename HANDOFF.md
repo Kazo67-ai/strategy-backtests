@@ -1460,6 +1460,49 @@ Research (poly-maker by warproxxx, a public reward bot, not ours; its TIPS.md; q
 Not built, moot for the €40 one-market setup: a total cap across uncontested markets, date-ladder consistency
 checks, token-aware budget fitting (all multi-market); paper accounts surviving restarts (paper only).
 
+## 7i. Three-agent strategy review, 2026-11-10 (Opus; user request: "what could we do next")
+
+Agents: strategy/economics, market & farmer data study, risk/fills/exits. Scratch scripts and data in the session
+scratchpad (`strategy/`, `farmers/`, `risk/`; gone with the container). Checked by me: odds markets resolve on
+PredictionMarketOdds.com hourly values (gamma description of "Newsom ... odds hit 15%"); a loss-limit halt
+cancels everything, exit sells included (`bot.step`).
+
+- **Expectations** (strategy): 11 of 208 small maker wallets ($20–100 of capital) were paid every day for 7 days,
+  median 6.3%/day (~$2.70 at $43); 6 of them hold $41–56 and earn $1.8–4.1/day (likely one operator). That is the
+  top ~5% of small makers and 5–8x below the paper estimate. Paper r5+r6+r10 traded −$4.63 over 27 h. Realistic
+  first live week: rewards $1–5/day, trading −$1 to −$4/day, **net about −$2 to +$3/day**. $2/day is likelier at
+  €100 (needs 1.8%/day; regular earners with $100–500 make a median 3.2%).
+- **Farmers earning $2–30/day** (n = 30 of 109 found): quote minimum size (20 shares) in very many markets (median
+  268 with fills in 7 days), earn **$0.19/day per market**, ~2.5 fills per market-week, long-dated $5–20/day pools;
+  rewards lumpy (CV 0.78). Smaller accounts earn more per $ (rank ρ −0.67), fewer fills go with more yield (−0.46).
+- **Calm markets are rare**: 15% of trading markets are calm (7 days of trades, 304 markets); the best payers per $
+  are jumpier (10% vs 21%); pools ≥ $50/day 9 of 9 jumpy; under 30 days to resolution 2–17% calm vs 17–20% at 60+;
+  bad keywords "between", "dip", "inflation", "at least", "by/on November"; good "most seats", "election", "regular
+  season".
+- **The r10 loss, re-read** (risk): the Newsom market had 2 taker trades in its life; the paper fill came from
+  `cross_top` (another maker's ask moved to 0.59, under our lone best 0.62 bid). Live it is a fill only if that
+  order was not post-only. Nobody traded afterwards, so no passive exit could have sold. The pick came 66 s after a
+  0.655 → 0.81 move, the fill 31 s after quoting began: a just-picked market has no volatility history.
+- **"Odds" markets** (resolve on PredictionMarketOdds.com, not a Polymarket price): 37–52 listed (~$1.6–1.9k/day,
+  ~4% of pools) but three $200/day ones won r9/r10's one-market ranking; 32 of them had 129 jumps ≥ 5c in 3 days,
+  only 5% with an underlying Polymarket move (watching the underlying would miss 95%); jumps spread over the hour;
+  they can resolve early. r9+r10: est. rewards $1.83 vs −$3.50 trading.
+- **Jumps cluster**: 32% of jumps were followed by another within 30 min vs 2.8% for a random window (11x).
+- **Worst day is not $5**: one 20-share fill is up to $18 of shares; the worst single fill so far lost $6.80
+  (MetaMask); realistic worst day −$7 to −$10, tail −$15 to −$25 (early resolution while halted).
+- **Guard**: fine as is (losing fills come as one event; queue: our quote strictly best 16% of sides, tied 32%,
+  behind 53%; bad fills happen when strictly best, where queue priority doesn't matter: expect fewer, worse fills).
+
+Proposed next steps (ranked; none built yet): exclude odds markets (`odds`, `mindshare`, `polymarket` in the
+question); skip a just-picked market whose last 30 min of trades/prices moved ≥ 3c; keep exit sells up during a
+halt; offer held shares at the others' best ask when that is inside the band; test stricter selection (≥ 30 days to
+resolution, pools < $50/day, the bad keywords, ≥ $2.5/day estimate) as a paper A/B before adopting; live decision
+rules (strategy agent): R = Polymarket share ÷ bot estimate over ≥ 6 checks: ≥ 0.5 continue, 0.2–0.5 continue and
+switch selection to Polymarket's own figure, < 0.2 in 2+ markets stop after day 1; scoring < 80% while alone →
+`alone_band_fraction = 0`; paid < $1 on a day estimated ≥ $5 → stop; two halts in 3 days or equity < $35 → stop;
+scale to €100 (max_cash_usd 110, 2–3 markets, $10 limit) after ≥ 5 paid days averaging ≥ $2. Run 24/7 (nights paid
+most in r6). Open: listed pools sum to $113k/day today vs $71.7k for 2026-11-09 (new pools; recheck the payout).
+
 ## 8. File map
 
 - `README.md`: overview and commands. `docs/GUIDE.md`: setup, economics, risks, taxes. `docs/STRATEGY.md`: playbook,
