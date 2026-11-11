@@ -131,6 +131,17 @@ def test_new_pools_are_marked_and_keep_their_wide_books():
     assert not any("wider" in r for r in evaluate(replace(market(), snipe=True), wide, s, D(100)).reasons)
 
 
+def test_a_renewed_reward_period_is_not_a_new_pool():
+    # Polymarket restarts most reward periods at 00:00 UTC; an old market stays old (r12).
+    now = datetime.now(UTC)
+    rm = reward_market()
+    rm.rewards_config[0].start_date = now - timedelta(hours=1)
+    rm.created_at = now - timedelta(days=30)
+    assert market_from_reward(rm, now).pool_age_hours > 700
+    del rm.created_at  # creation unknown: not treated as new either
+    assert market_from_reward(rm, now).pool_age_hours is None
+
+
 def test_choose_reserves_a_capped_number_of_snipe_slots():
     from dataclasses import replace
 

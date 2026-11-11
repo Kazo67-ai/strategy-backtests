@@ -88,11 +88,13 @@ def market_from_reward(reward_market: Any, now: datetime) -> MarketInfo | None:
     rate = _active_rate(reward_market.rewards_config, now)
     if rate <= 0:
         return None
-    starts = [c.start_date for c in reward_market.rewards_config if c.start_date <= now]
+    # Pool age from the market's creation, not its reward period: Polymarket renews most
+    # periods at 00:00 UTC (2026-11-11: 1,940 of the top 3,000 "started" that day, Bank of
+    # Russia included though it paid the day before), so every renewed pool looked new until
+    # 06:00 and skipped the wide-book check (r12 quoted a book 6x the band). A long-listed
+    # market given its first pool today is then not sniped: the safe side.
     created = getattr(reward_market, "created_at", None)
-    if created is not None:
-        starts.append(created)
-    pool_age = (now - max(starts)).total_seconds() / 3600 if starts else None
+    pool_age = None if created is None else (now - created).total_seconds() / 3600
     return MarketInfo(
         condition_id=str(reward_market.condition_id),
         question=reward_market.question,

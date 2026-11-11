@@ -146,7 +146,7 @@ class QuotingSettings:
 
 @dataclass
 class SelectionSettings:
-    min_expected_daily_reward: float = 0.25  # per market; below this a market is not worth the risk
+    min_expected_daily_reward: float = 0.25  # per market, on the book estimate before discounts
     min_total_daily_reward: float = 1.0  # Polymarket pays a day only if its total reaches $1
     min_hours_to_end: float = 72
     min_mid: float = 0.10
