@@ -1,11 +1,11 @@
-# HANDOFF: Polymarket market maker, state as of 2026-11-09 21:00 UTC (pre-live review, §7d)
+# HANDOFF: Polymarket market maker, state as of 2026-11-11 10:30 UTC (after the 10 h strict run, §6 r12)
 
 Read this first. It supersedes `research/BRIEFING.md`. §0 is the status at a glance, §4 is how the bot works today,
 §6 is the full chronological log of every paper test, §7 is what to do next. Details live in the files linked below.
 
 ## 0. Status at a glance
 
-- **What exists:** a working Polymarket liquidity-reward market maker (`pmm`), paper and live modes, 212 offline tests,
+- **What exists:** a working Polymarket liquidity-reward market maker (`pmm`), paper and live modes, 213 offline tests,
   lint clean, CI green on Python 3.11 and 3.13. Small-account settings: `config.small.toml` (€40 / $43, one market).
 - **Pre-live review (2026-11-09 evening, §7d):** twelve live-only problems fixed (merge-check crash, missed reward
   payouts, the bot using the whole wallet, same-day restart lifting the loss limit, silent guard-cancel failure,
@@ -23,6 +23,10 @@ Read this first. It supersedes `research/BRIEFING.md`. §0 is the status at a gl
 - **Stricter selection A/B (r11, 4.1 h):** strict +$2.26 (no fills) vs +$0.48 (one loss in a "between/inflation"
   market); both losing fills of r10–r11 were in types the strict rules skip. The strict rules are now the default in
   `config.small.toml`.
+- **10-hour strict run (r12, 2026-11-11 00:20–10:20 UTC):** **+$6.23** estimated rewards, **0 fills, $0 trading**,
+  no bot errors; rewards fell from $3.10 (first 4 h) to $0.82 (last 2 h) as Polymarket pulled pools and competitors
+  arrived. One bug fixed (aa86edb): renewed reward periods (most restart at 00:00 UTC) counted as new pools until
+  06:00 and skipped the wide-book check. Details: §6.
 - **The payout question, mostly answered without money (§7f):** Polymarket paid **$85,088 in pUSD to 1,987
   wallets** for 2026-11-09 against **$71,662/day of listed pools** (8,766 markets): the pools are paid in full
   (the excess is presumably sponsored/holding rewards). Per wallet: median **$4.30**, 75th pct $14.69, 90th $70.77;
@@ -50,7 +54,7 @@ Read this first. It supersedes `research/BRIEFING.md`. §0 is the status at a gl
 - **The only exact test is a live run** on the user's own machine (§7 step 2). The live bot already logs whether each
   order scores (`check_scoring`, every 5 min) and the real daily payout per market (`record_rewards`), and
   `pmm report` shows paid vs estimated per market.
-- **Nothing is running.** The minute sampler was stopped at 20:17 UTC on 2026-11-09 at the user's request; its data
+- **Nothing is running** (r12 ended 2026-11-11 10:20 UTC). The minute sampler was stopped on 2026-11-09; its data
   is in `research/data/minute.sqlite` (gitignored, local to the container) and the results are in §6 and §5.
 - **PR #2** (75 commits) is merged into `main`. The pre-live review is on branch `claude/epic-knuth-t18z7t`.
 
@@ -1237,6 +1241,39 @@ The same five configs as the night test, in `data/6h2/<name>/`, with the side sc
     attendance, 2-year Treasury yield), paused far less (95% quoted vs 63%) and earned more rewards.
   - Pick vs live (pick_vs_live.py): strict first picks paid 2.13x their (newcomer-discounted) estimate, all40 0.67x.
   - **Adopted:** the strict rules are now in `config.small.toml` (the recommended live start).
+
+### 10-hour strict run (r12), 2026-11-11 00:20–10:20 UTC (user request; updates every 4 h)
+
+- Code f418075, `config.small.toml` as committed (strict rules), `data/r12/strict40-<n>`. The container restarted at
+  01:38; the run was relaunched at 01:40 as segment 2 (`r12_status.py` adds segments up).
+
+  | UTC | Est. rewards | Trading | Quoting (wall time) | New picks |
+  |---|---|---|---|---|
+  | 00:20–04:20 | $3.10 | $0.00 | 225 of 240 min | 3 |
+  | 04:20–08:20 | $2.31 | $0.00 | 170 of 240 min | 6 |
+  | 08:20–10:20 | $0.82 | $0.00 | 78 of 121 min | 6 |
+  | **10 h** | **$6.23** (published rule $12.15) | **$0.00, 0 fills** | 79% | 15 |
+
+  - No crash, halt or bot error; 15 one-pass network errors in the container, all recovered on the next pass.
+  - Why the bot left markets (15 picks in 10 h, most forced from outside): Polymarket removed or briefly unlisted
+    pools 5 times (UN Secretary-General, Peronist nomination; Brazilian Chief of Staff twice and Meta HLE once came
+    back later), a competitor arrived within 5–15 min 3 times (Trump–Kim $25 → $2/day, PAN Baja California
+    $7.3 → $1.8, MC Jalisco), books widened past 3x the band 3 times, Bank of Russia fell below 0.10, Trump at
+    the Super Bowl was paused 18 of 30 min (stuck swap), and one pool's minimum size rose from 20 to 50 shares.
+    For about 70 min nothing passed the strict rules. Rewards fell through the morning as the churn grew.
+  - Guards: OpenAI "training pause" lost its bids a minute after we started quoting (0.33/0.38 → 0.08/0.70); the
+    bot paused within a pass. 2 guard pulls, 15 jump pauses, no fills.
+  - Pick vs live: new picks paid a median 1.34x their pick estimate over the next 30 min (Super Bowl 0.05x, the
+    rest 1.1–2.5x), so the learned newcomer factor rose to 1 within the run. The pick estimate already carries the
+    0.4 "uncontested" quoting-time prior; these markets quoted 90%+ of the time.
+- **Bug found and fixed (aa86edb):** Polymarket renews most reward periods at 00:00 UTC (1,940 of the top 3,000 had
+  a period starting 2026-11-11, Bank of Russia included though r11 quoted it the day before). Pool age used the
+  period start, so every renewed pool counted as a ≤6 h "new pool" until 06:00 UTC and skipped the wide-book
+  check: segment 2 quoted Mauro Vieira (book 6x the band) from 01:40 and dropped it at 06:02. Pool age now comes
+  from the market's `created_at`; test `test_a_renewed_reward_period_is_not_a_new_pool`.
+- Checked, not bugs: `min_expected_daily_reward` is judged on the book estimate before the quoting-time and
+  newcomer discounts (now said in the config comments), so a pick can show "$2.40/day" next to a $2.50 floor;
+  the three "< $2.50" drops were real (the estimate fell over 5–15 min, not one scan).
 
 ## 7. Next steps (in order)
 
