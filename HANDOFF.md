@@ -1,4 +1,4 @@
-# HANDOFF: Polymarket market maker, state as of 2026-11-12 18:30 UTC (r13 stopped for the reward-terms fix, §7l; r14 running)
+# HANDOFF: Polymarket market maker, state as of 2026-11-12 23:30 UTC (after r14, the 5 h rerun with the reward-terms fix, §6 and §7l)
 
 Read this first. It supersedes `research/BRIEFING.md`. §0 is the status at a glance, §4 is how the bot works today,
 §6 is the full chronological log of every paper test, §7 is what to do next. Details live in the files linked below.
@@ -31,8 +31,13 @@ Read this first. It supersedes `research/BRIEFING.md`. §0 is the status at a gl
   4 minutes; the bot read them every 10 and followed short raises through three markets in 40 minutes, counting
   one pool at $20/day for 8 minutes after it was cut to $2. Fixed (2f69b47): quoted markets' terms are re-read
   every minute, a pool is valued at its lowest rate of the last 3 scans, and a cut counts at once. r13 was stopped
-  at 3.9 h (+$1.30 estimated, of which the part earned alone in raised pools is doubtful; 0 fills); r14 is the
-  5 h rerun with the fix.
+  at 3.9 h (+$1.30 estimated, of which the part earned alone in raised pools is doubtful; 0 fills).
+- **5 h rerun with the fix (r14, 2026-11-12 18:12–23:12 UTC):** **+$2.46** estimated rewards, **0 fills, $0
+  trading**, no bot errors. **$2.31 of it came from one market**: a pool created that evening (Pedro Sánchez,
+  $50/day) where the bot was alone in the band for 2 h 13 min. The other five markets together paid $0.14, and for
+  2.5 of the 5 hours nothing passed the strict rules or the bot was paused. The terms check caught 9 changes within
+  a minute. So at $43 the result now hangs on finding a pool nobody else quotes, which is the part only a live run
+  can price. Details: §6.
 - **The payout question, mostly answered without money (§7f):** Polymarket paid **$85,088 in pUSD to 1,987
   wallets** for 2026-11-09 against **$71,662/day of listed pools** (8,766 markets): the pools are paid in full
   (the excess is presumably sponsored/holding rewards). Per wallet: median **$4.30**, 75th pct $14.69, 90th $70.77;
@@ -1301,6 +1306,47 @@ The same five configs as the night test, in `data/6h2/<name>/`, with the side sc
   16:23; the bot booked $10/day "alone in the band" until 16:31. So part of the +$1.30 never existed; the numbers
   of this run are not comparable with r12.
 - **Fixed in 2f69b47**, rerun as r14.
+
+### 5-hour strict rerun (r14), 2026-11-12 18:12–23:12 UTC (code 2f69b47; user request, hourly updates)
+
+- **Result:** **+$2.46** estimated rewards (published rule $4.87), **$0 trading, 0 fills**, equity flat at $43.
+  One segment, no crash, halt or false cash-flow alarm; two one-pass network errors (20:37, 22:05), both recovered.
+- **Per hour** (estimate, minutes quoting both sides): $0.04 (9) → $0.00 (0) → $0.44 (26) → $1.04 (60) →
+  $0.93 (54). 149 of 300 minutes quoting; 11 of the ~30 scans found nothing that passed.
+- **Markets (6):**
+
+  | Market | Time | Booked | Left because |
+  |---|---|---|---|
+  | Morena Guanajuato ($22/day) | 18:13–18:17 | $0.02 | pool cut to $2/day, minimum size 20 → 50 (seen at 18:16:58, left 20 s later) |
+  | Democrats win Utah 2028 ($50) | 18:17–18:27 | $0.01 | price jumped a minute after joining (paused), then crowded: ~$1.10/day |
+  | Cory Booker, Nevada primary ($31) | 18:37–18:42 | $0.01 | pool cut to $4/day (seen at 18:41:43, left 28 s later) |
+  | Democrats win Wisconsin 2028 ($45–54) | 20:12–20:32 | $0.09 | alone at first; makers arrived within 20 min, share fell to ~$0.65/day |
+  | Republicans win Vermont 2028 ($35–39) | 20:32–20:43 | $0.01 | paused on a jump, then the book went 3.4x the band |
+  | Pedro Sánchez resignation ($50) | 20:53–23:12 | $2.31 | still held at the end (paused 23:06, see below) |
+
+- **The one earner:** Polymarket created the Sánchez market at 19:23 UTC with a $50/day pool (so it counted as a
+  new pool: no wide-book check, inventory capped at $10). Others' book 0.13–0.18 / 0.42–0.44 the whole time; the bot
+  alone in the band at 0.24 / 0.35–0.36, counted at the 50% cap ($25/day). The market has two trades on record, 20
+  shares at 0.16 (19:34) and 13.9 at 0.46 (20:49, four minutes before the bot joined), so the "price" the bot quoted
+  around (0.30) is a guess between them. No trade happened while it quoted. This is where both open questions sit:
+  what a lone quoter is really paid, and what a fill in a market without a price costs.
+- **Reward terms:** 9 changes on quoted markets, each journaled within a minute (`terms`); the two cuts ended the
+  quoting in under 30 s. Under the r13 code they would have been counted at the old rate for up to 10 minutes.
+- **Idle time is not the lasting-rate rule:** four scans with the bot's settings and rate history (19:19–19:36)
+  found 0 eligible of ~160 priced, and the "lasting" rate equalled the listed one for every near miss. The pools
+  were crowded (20 shares = 0–4% of the pool) or had books over 3x the band.
+- **The lasting-rate rule, tested on 4 h of terms** (top 3,000 pools every 2 minutes, 118 samples, 19:18–23:12):
+  a pool of $15/day or more that had held its rate for 20 minutes was cut by half within the next 30 minutes in
+  3.2% of 29,269 cases; one that was lower 10 or 20 minutes earlier in 29.8% of 1,246 cases. A median of 131 of
+  the ~3,000 rates changed every 2 minutes (max 373). Of 696 raises (at least doubled, to $15/day or more), 161
+  were cut by half within 10 minutes, 132 in 10–20, 53 in 20–30, 123 later; 227 were still up after 30+ minutes.
+- **Seen, kept as is:** at 23:06:30 the bot pulled its Sánchez quotes with "no price to quote around" although the
+  book had not changed. The book's `last_trade_price` had turned empty 2 h 17 min after the last trade (the
+  separate `/last-trade-price` endpoint still says 0.46). The no-price rule therefore reads "no trade for about two
+  hours and a book wider than `max_touch_spread`", not "never traded". That is the safe side for a market like
+  this one, so it stays; it cost 6 minutes here.
+- **Read:** the fix did what it should and the numbers are honest now. They also say that, on this evening, a $43
+  account under the strict rules earned almost nothing in contested pools; the money was in one empty new pool.
 
 ## 7. Next steps (in order)
 
