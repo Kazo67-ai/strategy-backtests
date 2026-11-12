@@ -189,6 +189,7 @@ ranking tool, not a forecast: no queue and no real book.
 | O16 | Time-of-day competition | Nights and weekends may pay more | Run a 48 h in-band competition sampler (outlined in MAKER_PLAYBOOK.md) |
 | O17 | When new pools appear | 79% of the last week's 819 new pools were created on Tue/Wed, mostly at 04:00 and 21:00-23:00 UTC | Rescan every 5 min inside those windows; recurring weekly series pay a median ~$0.80/day |
 | O18 | Noisy reward estimates | Single-scan spikes up to x7 cause needless market switches | Use the median of the last 3 scans and a 30% margin before switching (research/OPTIMIZATIONS.md) |
+| O19 | Reward terms change within minutes | On 2026-11-12 about 630 listed pool rates changed every 4 minutes; pools were raised from $2 to $20-27/day and cut again within 3-30 minutes, some with the minimum size raised from 20 to 50 | Done: quoted markets' terms are re-read every minute (worse terms: rescan at once) and a pool is valued at its lowest rate of the last 3 scans (`rate_stable_scans`). Open: what triggers a raise, and whether our own live orders end one (HANDOFF §7l) |
 
 ### 4.3 When to scale, and when to stop
 

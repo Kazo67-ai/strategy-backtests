@@ -1,11 +1,11 @@
-# HANDOFF: Polymarket market maker, state as of 2026-11-11 10:30 UTC (after the 10 h strict run, §6 r12)
+# HANDOFF: Polymarket market maker, state as of 2026-11-12 18:30 UTC (r13 stopped for the reward-terms fix, §7l; r14 running)
 
 Read this first. It supersedes `research/BRIEFING.md`. §0 is the status at a glance, §4 is how the bot works today,
 §6 is the full chronological log of every paper test, §7 is what to do next. Details live in the files linked below.
 
 ## 0. Status at a glance
 
-- **What exists:** a working Polymarket liquidity-reward market maker (`pmm`), paper and live modes, 221 offline tests,
+- **What exists:** a working Polymarket liquidity-reward market maker (`pmm`), paper and live modes, 227 offline tests,
   lint clean, CI green on Python 3.11 and 3.13. Small-account settings: `config.small.toml` (€40 / $43, one market).
 - **Pre-live review (2026-11-09 evening, §7d):** twelve live-only problems fixed (merge-check crash, missed reward
   payouts, the bot using the whole wallet, same-day restart lifting the loss limit, silent guard-cancel failure,
@@ -27,6 +27,12 @@ Read this first. It supersedes `research/BRIEFING.md`. §0 is the status at a gl
   no bot errors; rewards fell from $3.10 (first 4 h) to $0.82 (last 2 h) as Polymarket pulled pools and competitors
   arrived. One bug fixed (aa86edb): renewed reward periods (most restart at 00:00 UTC) counted as new pools until
   06:00 and skipped the wide-book check. Details: §6.
+- **Reward terms now change within minutes (r13, 2026-11-12, §7l):** about 630 listed pool rates changed every
+  4 minutes; the bot read them every 10 and followed short raises through three markets in 40 minutes, counting
+  one pool at $20/day for 8 minutes after it was cut to $2. Fixed (2f69b47): quoted markets' terms are re-read
+  every minute, a pool is valued at its lowest rate of the last 3 scans, and a cut counts at once. r13 was stopped
+  at 3.9 h (+$1.30 estimated, of which the part earned alone in raised pools is doubtful; 0 fills); r14 is the
+  5 h rerun with the fix.
 - **The payout question, mostly answered without money (§7f):** Polymarket paid **$85,088 in pUSD to 1,987
   wallets** for 2026-11-09 against **$71,662/day of listed pools** (8,766 markets): the pools are paid in full
   (the excess is presumably sponsored/holding rewards). Per wallet: median **$4.30**, 75th pct $14.69, 90th $70.77;
@@ -135,7 +141,12 @@ Every 10 minutes (`snipe_reselect_minutes`; `reselect_minutes` = 60 without snip
    `min_volume_24h`, `max_others_spread` (all off by default).
 5. **Replay** the top 10 candidates' last 7 days of real trades at bands 0.4 and 0.6 (0.4 needs ≥ 25 prints over ≥ 5
    days); the closer band wins unless a wider one nets $0.25/day more; no trades → $0.25/day charge.
-6. **Smooth** estimates (median of the last 3 scans), **cap at what the market paid while we quoted it**
+   A pool is valued at its **lowest rate of the last 3 scans** (`rate_stable_scans`; unlisted in one of them =
+   $0), because Polymarket raises and cuts rates within minutes (§7l); the market itself carries today's rate.
+   Between scans the bot re-reads rate, minimum size and band of the markets it quotes **every minute**
+   (`bot.refresh_reward_terms`, journal event `terms`); a cut of 20% or more, a higher minimum size or a
+   narrower band starts a rescan at once.
+6. **Smooth** the pool share (median of the last 3 scans, times the rate), **cap at what the market paid while we quoted it**
    (`realized_hours` = 3, the mean live estimate over two-sided quoting), and **discount by quoting time** (own pause
    history, or a 0.4 prior for uncontested markets).
 7. **Exclude**: markets paused over half of the last 30 min ("stuck"), with their event's siblings, for 60 min
@@ -1275,6 +1286,22 @@ The same five configs as the night test, in `data/6h2/<name>/`, with the side sc
   newcomer discounts (now said in the config comments), so a pick can show "$2.40/day" next to a $2.50 floor;
   the three "< $2.50" drops were real (the estimate fell over 5–15 min, not one scan).
 
+### 5-hour strict test (r13), 2026-11-12 14:19–18:12 UTC (code cf36d79; stopped at 3.9 h for the reward-terms fix)
+
+- **Result:** +$1.30 estimated rewards (published rule $2.42), $0 trading, **0 fills**, quoting 88% of passes, two
+  one-pass network errors, no crash or halt. Seven markets in 3.9 h.
+- **Timeline:** Exponential Time Hypothesis ($20/day pool, alone in the band, booked ~$0.51 in 90 min, left when
+  makers arrived and the share fell to 1%) → Morena Hidalgo ($25–29/day, 20 min) → Morena Chihuahua ($27, 10 min)
+  → Morena Jalisco ($20, 10 min) → Gemini "Humanity's Last Exam" ($40, alone, 30 min, booked ~$0.40) → Vermont
+  2028 (10 min, then the book went 5x the band) → nothing passed for 30 min → Morena Guanajuato ($24, alone).
+- **What was wrong (§7l):** the three Morena pools and Gemini were short raises. Each was cut to $2/day within 3 to
+  30 minutes (two with the minimum size raised from 20 to 50 shares), the bot noticed at the next 10-minute scan
+  ("not in the reward listing": a $2 pool ranks ~6,500th, past the 3,000 scanned) and counted the old rate until
+  then. Jalisco: picked 16:20:29 at $20, the other makers left the band at 16:21:21, the listing showed $2 at
+  16:23; the bot booked $10/day "alone in the band" until 16:31. So part of the +$1.30 never existed; the numbers
+  of this run are not comparable with r12.
+- **Fixed in 2f69b47**, rerun as r14.
+
 ## 7. Next steps (in order)
 
 1. **User, on their own computer, no money needed:**
@@ -1604,6 +1631,33 @@ Optional, off by default, on test: `selection.max_daily_rate` and `selection.max
   - Left as is, by design: one fill can lose more than the daily limit (20 shares cost $2–18 depending on the
     price); the websocket guard falls back to 10 s polling when its feed is down (warned); a computer that is off
     earns nothing and sells nothing (orders are cancelled by the heartbeat).
+
+## 7l. Reward terms change within minutes (2026-11-12, found in r13)
+
+- **Measured (read-only, `list_reward_markets`):** the listing holds over 20,000 markets (about $106,000/day in the
+  first 20,000; rank 3,000 pays $5/day, so `scan_limit` 3,000 still covers every pool the bot could use). Between
+  full listings 3.7 minutes apart, about 630 rates had changed. Of pools paying $10–50/day, 22–26% had a different
+  rate 10 minutes later and 2–3% had lost more than half. Examples: Treasury-yield markets $3 ↔ $40 back and
+  forth, Bank of Korea $129 → $7, Japan GDP buckets $3 → $50–63, Morena state-congress markets $2 → $17–29 → $2
+  with the minimum size 20 → 50 on the cut. Events keep a budget that moves between their markets (Vermont 2028:
+  58/42 → 76/24). The docs don't describe it. One listing answer is consistent (27 markets read every 10 s for
+  4 minutes changed once), so these are real changes, not two servers disagreeing.
+- **Why the bot met the worst of it:** a raised pool that the usual makers haven't reached yet (or have just left)
+  is exactly what ranks first: high rate, few or no competitors.
+- **Not known:** what triggers a raise or cut (cut pools had wider books than unchanged ones, median 1.0 vs 0.44
+  bands, so "cut when makers arrive" is not shown), and how a day is paid when the rate changed during it. If raises
+  are aimed at empty books, the bot's own live orders could end them; paper can't show that. The live
+  `reward share` log and the daily payout will.
+- **Fix (2f69b47):** `selector.reward_terms` + `Bot.refresh_reward_terms` (every 60 s per quoted market, one request
+  of ~0.2 s; journal event `terms`; worse terms → rescan now); `selector.RateHistory` (`rate_stable_scans` = 3: valued
+  at the lowest rate of the last 3 scans, a pool unlisted in one of them counts as $0; the first scan after a start
+  has no history and takes the rate as listed); `RewardSmoother` now takes the median of the share, not of
+  dollars. Tests: `test_a_cut_reward_pool_is_noticed_within_a_minute`,
+  `test_better_or_unreadable_reward_terms_do_not_force_a_rescan`,
+  `test_a_raised_pool_counts_only_once_the_raise_has_lasted`, `test_the_first_scan_and_unlisted_pools`,
+  `test_a_cut_pool_counts_at_once_despite_the_smoothing`, `test_reward_terms_reads_one_market_from_the_listing`.
+- **Consequence for reading paper results:** estimates earned "alone in the band" in a pool that was raised today
+  are the least trustworthy part of any run.
 
 ## 8. File map
 
