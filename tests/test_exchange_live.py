@@ -117,3 +117,52 @@ def test_cancelling_a_market_names_each_token_as_the_api_requires():
 
     asyncio.run(LiveExchange(Client()).cancel_market(market()))
     assert calls == [(CID, YES), (CID, NO)]
+
+
+def test_settled_positions_are_listed_and_redeemed():
+    import asyncio
+    from types import SimpleNamespace as NS
+
+    from polymarket.errors import UserInputError
+
+    from pmm.exchange import LiveExchange
+
+    calls = []
+
+    class Pages:
+        async def iter_items(self):
+            yield NS(condition_id="0xc1", asset_id="11", current_size="20", current_price="1")
+            yield NS(condition_id="0xc1", asset_id="12", current_size="0", current_price="0")
+            yield NS(condition_id="0xc2", asset_id="21", current_size="7.5", current_price="0")
+
+    class Handle:
+        async def wait(self):
+            calls.append("waited")
+
+    class Clob:
+        async def get_bytes(self, path, *, params):
+            calls.append((path, params["asset_type"]))
+            return b""
+
+    class Client:
+        _ctx = NS(wallet_type="DEPOSIT_WALLET", secure_clob=Clob())
+
+        def list_positions(self, *, status):
+            calls.append(status)
+            return Pages()
+
+        async def redeem_positions(self, *, condition_id):
+            if condition_id == "0xbad":
+                raise UserInputError("no relayer key")
+            calls.append(condition_id)
+            return Handle()
+
+    ex = LiveExchange(Client())
+    D = __import__("decimal").Decimal
+    assert asyncio.run(ex.settled()) == {
+        "0xc1": [("11", D(20), D(1))],
+        "0xc2": [("21", D("7.5"), D(0))],
+    }
+    assert asyncio.run(ex.redeem("0xc1")) is True
+    assert calls == ["REDEEMABLE", "0xc1", "waited", ("/balance-allowance/update", "COLLATERAL")]
+    assert asyncio.run(ex.redeem("0xbad")) is False  # reported, not raised

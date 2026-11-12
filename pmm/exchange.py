@@ -189,8 +189,40 @@ class LiveExchange:
         await self._refresh_balances(market)
         return pairs
 
-    async def _refresh_balances(self, market: MarketInfo) -> None:
-        """Ask Polymarket to re-read our balances from the chain after a merge.
+    async def settled(self) -> dict[str, list[tuple[str, Decimal, Decimal]]]:
+        """Shares still held in settled markets: {condition id: [(asset id, shares, payout per share)]}.
+
+        Winning shares pay 1, losing ones 0; neither can be sold any more, only redeemed.
+        """
+        held: dict[str, list[tuple[str, Decimal, Decimal]]] = {}
+        async for position in self.client.list_positions(status="REDEEMABLE").iter_items():
+            size = Decimal(position.current_size)
+            if size > 0:
+                held.setdefault(str(position.condition_id), []).append(
+                    (str(position.asset_id), size, Decimal(position.current_price))
+                )
+        return held
+
+    async def redeem(self, condition_id: str, market: MarketInfo | None = None) -> bool:
+        """Collect a settled market's payout as pUSD. Gasless wallets need the Relayer API key."""
+        from polymarket.errors import PolymarketError, UserInputError
+
+        if self._merges_disabled:
+            return False
+        try:
+            handle = await self.client.redeem_positions(condition_id=condition_id)
+            await handle.wait()
+        except UserInputError as error:
+            log.warning("cannot redeem %s (claim it on polymarket.com): %s", condition_id, error)
+            return False
+        except PolymarketError as error:
+            log.warning("redeem failed for %s, retrying later: %s", condition_id, error)
+            return False
+        await self._refresh_balances(market)
+        return True
+
+    async def _refresh_balances(self, market: MarketInfo | None) -> None:
+        """Ask Polymarket to re-read our balances from the chain after a merge or a redemption.
 
         The order server keeps its own copy of each balance; after an on-chain merge it
         could still show the merged shares, and sells of them would be refused. The SDK
@@ -202,8 +234,10 @@ class LiveExchange:
 
             ctx = self.client._ctx
             signature_type = signature_type_for(ctx.wallet_type)
-            conditional = "CONDITIONAL-V2" if is_v2_asset(market.yes_asset, market.v2) else "CONDITIONAL"
-            targets = [("COLLATERAL", None), (conditional, market.yes_asset), (conditional, market.no_asset)]
+            targets: list[tuple[str, str | None]] = [("COLLATERAL", None)]
+            if market is not None:
+                conditional = "CONDITIONAL-V2" if is_v2_asset(market.yes_asset, market.v2) else "CONDITIONAL"
+                targets += [(conditional, market.yes_asset), (conditional, market.no_asset)]
             for asset_type, asset_id in targets:
                 path, params = build_update_balance_allowance_request(
                     asset_type=asset_type, asset_id=asset_id, signature_type=signature_type

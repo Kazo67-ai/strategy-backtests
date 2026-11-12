@@ -54,6 +54,7 @@ EXTERNAL_FLOW_MIN = Decimal(1)  # $: smaller unexplained cash moves are rounding
 PICK_WINDOW_SECONDS = 1800.0  # a pick's estimate is compared with the next 30 min quoted
 REWARDS_DAYS_BACK = 2  # today (so far) plus this many earlier UTC days, refreshed every hour
 MAX_CONSECUTIVE_ERRORS = 5
+REDEEM_RETRY_SECONDS = 3600.0  # after a failed (or just sent) redemption, wait this long
 TAG_CACHE_SECONDS = 3600.0
 STRIKE_MEMORY_SECONDS = 86400.0  # a stuck strike older than this is forgiven
 
@@ -107,6 +108,9 @@ class Bot:
         self.last_mid: dict[str, Decimal] = {}  # mid of the previous pass, to price fill edge
         self.last_mark: dict[str, Decimal] = {}  # last value of held shares, for passes without a book
         self._tight: dict[str, tuple[float, Decimal]] = {}  # last tight-book (<= 10c) midpoint per market
+        self._settled: dict[str, Decimal] = {}  # what a YES share pays (0 or 1) in settled markets we hold
+        self._redeem_after: dict[str, float] = {}  # condition id -> earliest next redemption try
+        self._redeemed: set[str] = set()
         self.resting: dict[str, list[Order]] = {}
         # last price we quoted per (asset, side): prices fills that settle after the
         # order already left the book
@@ -680,6 +684,9 @@ class Bot:
         (2026-11-08 18:21 read 20 NO bought at 0.81 as -$7.80 through the size-adjusted
         mid), but a bid above the old price is. Never tight while we watched: the mid.
         """
+        settled = self._settled.get(cid)
+        if settled is not None:  # settled: the shares are worth their payout, not the last price
+            return settled
         tight = touch_mid(book)
         if tight is not None:
             self._tight[cid] = (ts, tight)
@@ -904,11 +911,67 @@ class Bot:
             log.warning("could not list held positions: %s", error)
             return
         for market in markets:
+            if not self.journal.knows_market(market.condition_id):
+                # Not from this bot: the user's own bet, or shares from a run with another
+                # journal. Selling it would be a trade nobody asked for.
+                log.warning(
+                    "leaving the position in %s alone: this bot (journal) never quoted that market",
+                    market.question[:70],
+                )
+                continue
             self._remember_assets(market)
             if market.condition_id not in self.markets:
                 self.exiting[market.condition_id] = market
-                self.journal.market(market)
                 log.info("unwinding leftover position in %s", market.question[:70])
+
+    async def redeem_settled(self) -> None:
+        """Collect the payout of settled markets the bot still holds shares in.
+
+        Settled shares can't be sold any more. They used to stay valued at the last price (a
+        lost market's loss never reached the daily loss limit) and winnings waited for a claim
+        on the website. Now they are valued at their payout and redeemed. Only markets in
+        this journal are touched: other positions on the account are not the bot's.
+        """
+        settled = getattr(self.ex, "settled", None)
+        if settled is None:
+            return
+        try:
+            held = await settled()
+        except Exception as error:
+            log.warning("could not list settled positions: %s", error)
+            return
+        now_ts = self.clock()
+        for cid, legs in held.items():
+            if cid in self._redeemed or not self.journal.knows_market(cid):
+                continue
+            market = self.markets.get(cid) or self.exiting.get(cid) or self.dust.get(cid)
+            if market is not None:
+                asset, _, price = legs[0]
+                self._settled[cid] = price if asset == market.yes_asset else ONE - price
+            if now_ts < self._redeem_after.get(cid, 0.0):
+                continue
+            first_try = cid not in self._redeem_after
+            self._redeem_after[cid] = now_ts + REDEEM_RETRY_SECONDS
+            payout = sum((size * price for _, size, price in legs), ZERO)
+            name = market.question[:60] if market is not None else cid
+            try:
+                done = await self.ex.redeem(cid, market)
+            except Exception as error:
+                log.warning("redeem failed for %s, retrying later: %s", name, error)
+                continue
+            if not done:
+                if first_try:  # retried every hour without repeating this
+                    log.warning(
+                        "settled but not redeemed: %s pays $%.2f (valued at that). "
+                        "If it stays, claim it on polymarket.com",
+                        name,
+                        payout,
+                    )
+                continue
+            self._redeemed.add(cid)
+            self._flow_explained += payout  # the payout lands in cash: not a deposit
+            self.journal.event("redeem", cid, f"{payout:.4f}")
+            log.info("settled market redeemed: %s paid $%.2f", name, payout)
 
     async def merge_pairs(self) -> None:
         self._last_merge = self.clock()
@@ -1146,6 +1209,7 @@ class Bot:
         if self.ex.live:
             await self.ex.cancel_all()  # start from a clean slate
             await self.adopt_positions()
+            await self.redeem_settled()
             if self.s.runtime.heartbeat:
                 tasks.append(asyncio.create_task(self.heartbeat_loop()))
         if self.s.runtime.websocket_guard and hasattr(self.data, "subscribe"):
@@ -1190,6 +1254,8 @@ class Bot:
                         await asyncio.sleep(60)
                 if self.clock() - self._last_merge >= self.s.runtime.merge_minutes * 60:
                     await self.merge_pairs()
+                    if self.ex.live:
+                        await self.redeem_settled()
                 if self.ex.live and self.clock() - self._last_scoring >= SCORING_CHECK_SECONDS:
                     await self.check_scoring()
                     await self.check_reward_share()

@@ -81,6 +81,9 @@ def test_check_runs_every_account_read_the_bot_uses(capsys):
         async def held_markets(self):
             return []
 
+        async def settled(self):
+            return {}
+
         async def drain_fills(self):
             raise KeyError("maker_orders")
 
@@ -93,6 +96,7 @@ def test_check_runs_every_account_read_the_bot_uses(capsys):
     assert asyncio.run(cli._check_account_reads(Exchange())) is False
     out = capsys.readouterr().out
     assert "open orders: 0 open" in out
+    assert "settled positions: 0 markets to redeem" in out
     assert "account trades (fill feed): FAILED (KeyError" in out
     assert "rewards paid" in out
     assert "live reward share: readable (1 markets earning now)" in out
@@ -186,3 +190,10 @@ def test_clock_skew_compares_with_polymarket_time(monkeypatch):
 
     monkeypatch.setattr(httpx, "get", lambda url, timeout: SimpleNamespace(text=str(int(time.time()) - 60)))
     assert 59 < cli.clock_skew() < 62
+
+
+def test_a_leftover_stop_file_is_named_instead_of_a_silent_exit(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "STOP").write_text("")
+    assert cli.main(["run", "--steps", "1"]) == 2
+    assert "delete it to run" in capsys.readouterr().out

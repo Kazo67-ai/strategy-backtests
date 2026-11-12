@@ -5,7 +5,7 @@ Read this first. It supersedes `research/BRIEFING.md`. §0 is the status at a gl
 
 ## 0. Status at a glance
 
-- **What exists:** a working Polymarket liquidity-reward market maker (`pmm`), paper and live modes, 215 offline tests,
+- **What exists:** a working Polymarket liquidity-reward market maker (`pmm`), paper and live modes, 221 offline tests,
   lint clean, CI green on Python 3.11 and 3.13. Small-account settings: `config.small.toml` (€40 / $43, one market).
 - **Pre-live review (2026-11-09 evening, §7d):** twelve live-only problems fixed (merge-check crash, missed reward
   payouts, the bot using the whole wallet, same-day restart lifting the loss limit, silent guard-cancel failure,
@@ -1586,9 +1586,24 @@ Optional, off by default, on test: `selection.max_daily_rate` and `selection.max
   exchange and adapters); internet or computer sleep (Polymarket cancels all orders 10 s after the last heartbeat);
   repeated errors (cancel all, wait 60 s); crash (restart loop); missing approvals (logged with the fix); closed-only
   account and blocked IP (refuses to start); failed balance reads (valued from the last good read).
-- Not covered, left to the user: the bot doesn't redeem settled markets (claim on polymarket.com); a settled
-  market's shares stay valued at the last price until claimed, so a loss there isn't seen by the loss limit (at most
-  `max_inventory_usd` = $10 per market, and the strict rules keep to markets 30+ days from their end).
+- Second pass the same day (user: "check again, leave nothing out, fix the current issue"):
+  - **Settled markets (was left to the user): fixed.** Shares in a settled market can't be sold; they stayed valued
+    at the last price (a lost market's loss never reached the loss limit) and winnings waited for a manual claim.
+    Every `merge_minutes` and at start the bot lists `status="REDEEMABLE"` positions (`LiveExchange.settled`),
+    values them at their payout (`_settled`, used by `_mark`), redeems through the relayer
+    (`redeem_positions`; needs the Relayer API key like merges) and books the payout as explained cash, not a
+    deposit. A failed redemption is retried hourly, warned once. Checked on real wallets: settled positions report
+    `current_price` 1.0 or 0.0.
+  - **The bot sold every position on the account at start-up** (`adopt_positions`), the user's own bets included.
+    It now adopts and redeems only markets in its journal (`Journal.knows_market`) and warns about the rest. Start-up
+    still cancels every open order, and the heartbeat's cancel is account-wide: GUIDE says use a separate account.
+  - A leftover `STOP` file made `run` exit at once with one log line; it now says to delete the file.
+  - Checked, fine: orders are post-only; open orders are re-read every pass (an order placed by a timed-out
+    request is found and managed); SDK requests time out (connect 5 s, read 10 s) and relayer waits are bounded;
+    `pmm status`/`report` can read the journal while the bot writes; five errors in a row cancel everything.
+  - Left as is, by design: one fill can lose more than the daily limit (20 shares cost $2–18 depending on the
+    price); the websocket guard falls back to 10 s polling when its feed is down (warned); a computer that is off
+    earns nothing and sells nothing (orders are cancelled by the heartbeat).
 
 ## 8. File map
 

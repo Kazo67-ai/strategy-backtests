@@ -108,6 +108,7 @@ async def _check_account_reads(exchange) -> bool:
     reads = [
         ("open orders", exchange.open_orders, lambda r: f"{len(r)} open"),
         ("held positions", exchange.held_markets, lambda r: f"{len(r)} markets with shares"),
+        ("settled positions", exchange.settled, lambda r: f"{len(r)} markets to redeem"),
         ("account trades (fill feed)", exchange.drain_fills, lambda r: "readable"),
         (
             "live reward share",
@@ -206,6 +207,9 @@ async def cmd_run(settings: Settings, args: argparse.Namespace) -> int:
         f"{'LIVE' if live else 'PAPER'} trading. Journal: {journal_path}. "
         f"Stop with Ctrl+C or by creating a file named {settings.risk.stop_file}."
     )
+    if Path(settings.risk.stop_file).exists():
+        print(f"A file named {settings.risk.stop_file} is here from an earlier stop: delete it to run.")
+        return 2
     from pmm.runlock import AlreadyRunning, run_lock
 
     try:

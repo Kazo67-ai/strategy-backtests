@@ -112,6 +112,11 @@ class Journal:
         stamp = time.time() if ts is None else ts
         self.db.execute("INSERT INTO events VALUES (?, ?, ?, ?)", (stamp, kind, condition_id, detail))
 
+    def knows_market(self, condition_id: str) -> bool:
+        """Has the bot ever quoted this market (with this journal)?"""
+        row = self.db.execute("SELECT 1 FROM markets WHERE condition_id = ?", (condition_id,)).fetchone()
+        return row is not None
+
     def flows_since(self, ts: float) -> float:
         """Deposits, withdrawals and payouts recorded since ``ts`` ($, + in, - out)."""
         row = self.db.execute(

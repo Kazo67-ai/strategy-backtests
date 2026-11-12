@@ -201,8 +201,80 @@ def test_leftover_positions_are_adopted_for_unwinding(setup):
         return [market(), other]
 
     exchange.held_markets = held_markets
+    journal.market(other)  # the bot quoted it in an earlier run
     run(bot.adopt_positions())
     assert list(bot.exiting) == [other.condition_id]  # the quoted market is not "exiting"
+
+
+def test_positions_the_bot_never_quoted_are_left_alone(setup):
+    """Every position on the account was sold at start-up, the user's own bets included."""
+    bot, client, exchange, journal, clock = setup
+    own_bet = market(condition_id="0x" + "9e" * 32, yes_asset="555", no_asset="666")
+
+    async def held_markets():
+        return [own_bet]
+
+    exchange.held_markets = held_markets
+    run(bot.adopt_positions())
+    assert bot.exiting == {}
+
+
+def test_a_won_settled_market_is_redeemed_and_is_not_a_deposit(setup):
+    """Settled shares can't be sold; winnings waited for a manual claim on the website."""
+    bot, client, exchange, journal, clock = setup
+    exchange._tokens = {YES: D(20)}  # worth $10 at 0.50
+    for _ in range(3):
+        run(bot.step())
+        clock.t += 10
+    redeemed = []
+
+    async def settled():
+        return {} if redeemed else {CID: [(YES, D(20), D(1))]}
+
+    async def redeem(cid, m):
+        redeemed.append(cid)
+        exchange._tokens = {}
+        exchange._cash += D(20)
+        return True
+
+    exchange.settled, exchange.redeem = settled, redeem
+    client.books.pop(YES)  # a settled market has no book
+    run(bot.redeem_settled())
+    run(bot.redeem_settled())  # the next check must not redeem or count it twice
+    for _ in range(3):
+        run(bot.step())
+        clock.t += 10
+    assert redeemed == [CID]
+    assert journal.rows("SELECT detail FROM events WHERE kind = 'redeem'") == [("20.0000",)]
+    assert journal.rows("SELECT COUNT(*) FROM events WHERE kind = 'external_flow'")[0][0] == 0
+    assert journal.rows("SELECT equity FROM equity ORDER BY ts DESC LIMIT 1")[0][0] == 130.0
+
+
+def test_a_lost_settled_market_counts_against_the_loss_limit(setup):
+    """It stayed valued at the last price, so the daily loss limit never saw the loss."""
+    bot, client, exchange, journal, clock = setup
+    bot.s.risk.max_daily_loss_usd = D(5)
+    bot.s.risk.loss_check_passes = 1
+    exchange._tokens = {NO: D(20)}  # worth $10 at 0.50
+    run(bot.step())
+    clock.t += 10
+
+    async def settled():
+        return {CID: [(NO, D(20), D(0))], "0x" + "9e" * 32: [("555", D(50), D(1))]}
+
+    asked = []
+
+    async def redeem(cid, m):  # e.g. no relayer key: the shares stay, worth nothing
+        asked.append(cid)
+        return False
+
+    exchange.settled, exchange.redeem = settled, redeem
+    client.books.pop(YES)
+    run(bot.redeem_settled())
+    assert asked == [CID]  # the other market is not this bot's: untouched
+    assert bot._settled[CID] == D(1)  # YES won, so the NO shares pay 0
+    run(bot.step())
+    assert bot.halted
 
 
 def test_a_market_whose_balance_lookup_fails_is_skipped(setup):

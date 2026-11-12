@@ -27,6 +27,7 @@ SECURE_CALLS = {
     "list_open_orders": set(),
     "get_balance_allowance": {"asset_type", "asset_id"},
     "merge_positions": {"condition_id", "amount"},
+    "redeem_positions": {"condition_id"},
     "send_order_heartbeat": {"heartbeat_id"},
     "get_orders_scoring": {"order_ids"},
     "get_closed_only_mode": set(),
