@@ -110,8 +110,10 @@ also sit in an allowed country, so watch this if you rent a cloud server.
 
 ### 3.2 Create the account
 
-Sign up on polymarket.com with email or a wallet. Use a separate account for the bot,
-because the bot treats every open order on the account as its own.
+Sign up on polymarket.com with email or a wallet. Use a separate account for the bot:
+at every start it cancels every open order on the account, and Polymarket cancels them
+all whenever the bot's heartbeat stops. Positions in markets the bot never quoted are
+left alone, but your own orders would not survive next to it.
 
 ### 3.3 Fund it with about €100
 
@@ -167,13 +169,30 @@ live will not be better.
 ### 3.7 Go live, small
 
 1. In `config.toml` set `live = true` under `[runtime]`, and start with
-   `max_markets = 1`.
-2. `python -m pmm run --live`
-3. Watch the log for the first hour. Check on polymarket.com that the orders look
-   the way the bot says.
-4. After the first daily payout, compare paid rewards with the bot's estimate in
-   `pmm report`. That tells you whether the reward model matches reality for your
-   markets.
+   `max_markets = 1`. Set `max_cash_usd` (under `[capital]`) to the amount you want to
+   test with: the bot otherwise trades with everything in the wallet. Money you deposit
+   or withdraw while it runs (and the daily reward payout) moves the daily loss limit with
+   it, so it neither stops the bot nor hides a loss; a deposit made while a fill is
+   settling can still be missed, so prefer depositing before you start.
+2. `python -m pmm check` must print `ready` and no `FAILED` line: it also runs every
+   account read the bot makes (open orders, positions, fills, rewards), and checks that
+   your computer's clock matches Polymarket's (turn on automatic time sync if not).
+3. `python -m pmm run --live`. It keeps the computer awake (Windows, macOS) and restarts
+   itself after an unexpected error. Run only one bot per account: a second one with the
+   same journal refuses to start. If a market settles while the bot holds shares in it,
+   the bot values them at what they pay (1 or 0 per share) and collects the payout itself
+   (like merges, gasless wallets need the Relayer API key; without it, claim on
+   polymarket.com). `python -m pmm status` in a second window shows at a
+   glance whether it runs, today's money against the loss limit, the market and the
+   reward share.
+4. Watch the log for the first hour. Check on polymarket.com that the orders look
+   the way the bot says. `not scoring rewards` warnings mean Polymarket does not count
+   those orders for rewards. Every 5 minutes a `reward share` line shows Polymarket's own
+   share of each market's pool next to the bot's estimate: this is the fastest way to see
+   whether the bot's reward estimates are realistic.
+5. `pmm report` compares the rewards Polymarket paid with the bot's estimate per UTC
+   day (re-read every hour) and shows how often the orders scored. That tells you
+   whether the reward model matches reality for your markets.
 
 The live code path was written against the official SDK and is checked by a contract
 test, but it could not be exercised against Polymarket from the build environment.
@@ -329,7 +348,7 @@ only after at least four weeks of `pmm report` showing paid rewards larger than 
 | One-sided fills piling up | Inventory skew, per-market and total exposure caps; held shares are offered back first |
 | Bot crash, sleep, lost internet | Heartbeat dead-man switch: Polymarket cancels all orders after ~10 s of silence |
 | Market resolves while you hold it | No quoting within 72 h of the end date; markets that moved >10¢ in 24 h skipped |
-| A bad day | Daily loss limit ($10 by default) stops the bot and cancels everything |
+| A bad day | Daily loss limit ($10 by default, $5 in `config.small.toml`) stops all buying until 00:00 UTC; shares already held stay offered at the cheapest other seller's price, then it carries on (`resume_next_day`). One fill can lose more than the limit: a realistic worst day is −$7 to −$10. The extreme: one 20-share fill costs $2–18 depending on the price, and all of it is lost if that market then settles the other way |
 | Fast markets (crypto up/down, live sports) | Excluded by keyword; professional latency wins there |
 | Disputed or ambiguous resolution (UMA oracle) | Read the rules of every market you quote; avoid vague wording |
 | Platform or contract risk | Only deposit what you can lose; withdraw profits occasionally |

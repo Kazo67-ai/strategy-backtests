@@ -119,3 +119,25 @@ def test_touch_mid_is_polymarkets_displayed_price_only_while_tight():
     # wide, and the book's last trade (0.76) may be the other token's: no price from this book
     assert touch_mid(b("0.055", "0.242", last=D("0.76"))) is None
     assert touch_mid(None) is None
+
+
+def test_the_scoring_midpoint_counts_our_own_orders():
+    """2026-11-10, Newsom 15%: others 0.31 bid / 0.37 ask of 1 share / 0.94; our 0.33 / 0.71 quotes
+    are the first 20 shares on each side, so Polymarket's midpoint is 0.52 and neither scores."""
+    from decimal import Decimal as D
+
+    from pmm.models import Order
+    from pmm.rewards import adjusted_mid, estimated_share, scoring_mid, side_scores
+    from tests.fakes import NO, YES, book, market
+
+    m = market(reward_max_spread=D("0.065"))
+    others = book(bids=(("0.31", 51),), asks=(("0.37", 1), ("0.94", 5), ("0.99", 78)))
+    assert adjusted_mid(others, m.reward_min_size) == D("0.65")
+    ours = [Order("b", YES, "BUY", D("0.33"), D(20)), Order("a", NO, "BUY", D("0.29"), D(20))]  # ask 0.71
+    at = scoring_mid(others, m, ours, D("0.65"))
+    assert at == D("0.52")
+    mine = side_scores(((o.asset_id, o.side, o.price, o.size) for o in ours), m, at)
+    assert mine == (0.0, 0.0)
+    assert estimated_share(mine, (0.0, 0.0), float(at)) == 0.0
+    old = side_scores(((o.asset_id, o.side, o.price, o.size) for o in ours), m, D("0.65"))
+    assert estimated_share(old, (0.0, 0.0), 0.65) == 0.5  # what the bot used to think

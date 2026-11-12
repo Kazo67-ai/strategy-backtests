@@ -20,6 +20,7 @@ import asyncio
 import contextlib
 import dataclasses
 import logging
+import statistics
 import time
 from collections import deque
 from collections.abc import Callable
@@ -37,18 +38,33 @@ from pmm.rewards import (
     competitor_scores,
     estimated_share,
     order_score,
+    scoring_mid,
     side_scores,
     strip_orders,
     touch_mid,
 )
 from pmm.risk import RiskManager
-from pmm.selector import RewardSmoother, no_price, scan, tagged_condition_ids
+from pmm.selector import (
+    RateHistory,
+    RewardSmoother,
+    no_price,
+    reward_terms,
+    scan,
+    tagged_condition_ids,
+)
 
 log = logging.getLogger(__name__)
 HEARTBEAT_SECONDS = 4.0
 SCORING_CHECK_SECONDS = 300.0
+REWARDS_CHECK_SECONDS = 3600.0
+EXTERNAL_FLOW_MIN = Decimal(1)  # $: smaller unexplained cash moves are rounding
+PICK_WINDOW_SECONDS = 1800.0  # a pick's estimate is compared with the next 30 min quoted
+REWARDS_DAYS_BACK = 2  # today (so far) plus this many earlier UTC days, refreshed every hour
 MAX_CONSECUTIVE_ERRORS = 5
+REDEEM_RETRY_SECONDS = 3600.0  # after a failed (or just sent) redemption, wait this long
 TAG_CACHE_SECONDS = 3600.0
+TERMS_CHECK_SECONDS = 60.0  # how often the reward terms of quoted markets are re-read
+TERMS_CUT_RESCAN = 0.2  # a pool cut by this fraction or more: choose markets again at once
 STRIKE_MEMORY_SECONDS = 86400.0  # a stuck strike older than this is forgiven
 
 
@@ -101,6 +117,9 @@ class Bot:
         self.last_mid: dict[str, Decimal] = {}  # mid of the previous pass, to price fill edge
         self.last_mark: dict[str, Decimal] = {}  # last value of held shares, for passes without a book
         self._tight: dict[str, tuple[float, Decimal]] = {}  # last tight-book (<= 10c) midpoint per market
+        self._settled: dict[str, Decimal] = {}  # what a YES share pays (0 or 1) in settled markets we hold
+        self._redeem_after: dict[str, float] = {}  # condition id -> earliest next redemption try
+        self._redeemed: set[str] = set()
         self.resting: dict[str, list[Order]] = {}
         # last price we quoted per (asset, side): prices fills that settle after the
         # order already left the book
@@ -112,9 +131,27 @@ class Bot:
         self._last_select = float("-inf")
         self._last_merge = clock()
         self._last_scoring = clock()
-        self._rewards_day: str | None = None
+        self._last_rewards = float("-inf")
+        self._last_terms = clock()
+        self._held_value = ZERO  # value of held shares at the last pass, for the cash cap
         self._errors = 0
+        self._scan_task: asyncio.Task | None = None  # a rescan running beside the quote loop
+        self._fill_feed_failing = False
+        self._fallback_until = float("-inf")  # last pass whose fills were inferred from balances
+        self._halt_day: Any = None  # UTC date of the loss-limit halt
+        # Whether the balance endpoint leaves out cash locked in our own BUY orders (None until
+        # seen): live, it could; equity would then drop by the quotes' cost and halt the bot.
+        self._cash_is_net: bool | None = None
+        self._cash_sample: tuple[Decimal, Decimal, dict] | None = None
+        self._guard_failing = False
+        # external cash flows: cash at the last quiet pass and what fills and merges explain since
+        self._flow_base: Decimal | None = None
+        self._flow_explained = ZERO
+        self._last_pass_quiet = False
+        # the bot's latest pool-share estimate per market: (capped planning share, uncapped rule)
+        self._shares: dict[str, tuple[float, float]] = {}
         self.smoother = RewardSmoother(settings.selection.smooth_scans)
+        self.rate_history = RateHistory(settings.selection.rate_stable_scans)
         self._pause_log: dict[str, deque[tuple[float, bool]]] = {}  # per pass: (ts, paused)
         # per pass while quoting both sides: (ts, live reward estimate $/day), for rescans
         self._live_est: dict[str, deque[tuple[float, float]]] = {}
@@ -129,6 +166,94 @@ class Bot:
         self._asset_info: dict[str, tuple[str, str]] = {}  # asset id -> (condition id, outcome)
         self._known: dict[str, MarketInfo] = {}  # every market we quoted, for fills that come late
         self._tagged: tuple[float, frozenset[str]] | None = None  # (fetched at, excluded-tag ids)
+        self._resume_loss_limit()
+
+    def _resume_loss_limit(self) -> None:
+        """A restart on the same UTC day keeps that day's starting equity.
+
+        A halt exits the process; a fresh start used to take the current (lower) equity
+        as the new day start, so restarting the same day quietly lifted the limit.
+        """
+        today = self.now().astimezone(UTC).date()
+        start = datetime(today.year, today.month, today.day, tzinfo=UTC).timestamp()
+        first = self.journal.first_equity_since(start)
+        if first is not None:
+            first += self.journal.flows_since(start)  # money moved in or out since then
+            self.risk.resume_day(today.isoformat(), Decimal(str(first)))
+            log.warning("daily loss limit carries on from today's starting equity: $%.2f", first)
+
+    def _check_cash_basis(
+        self,
+        cash: Decimal,
+        locked: Decimal,
+        exact: list | None,
+        inventories: dict[str, Inventory],
+    ) -> None:
+        """Decide once whether ``cash()`` leaves out what our resting BUY orders lock.
+
+        Polymarket's docs don't say. Between two passes with no fill and no balance change,
+        placing or cancelling orders that lock $L moves the cash by -$L if it is net of
+        them, and not at all if it is the full balance.
+        """
+        held = {c: (inv.yes, inv.no) for c, inv in inventories.items()}
+        previous, self._cash_sample = self._cash_sample, (cash, locked, held) if exact == [] else None
+        if self._cash_is_net is not None or previous is None or exact != [] or previous[2] != held:
+            return
+        moved_lock, moved_cash = locked - previous[1], cash - previous[0]
+        if abs(moved_lock) < 5:
+            return
+        if abs(moved_cash + moved_lock) < Decimal("0.5"):
+            self._cash_is_net = True
+            log.warning(
+                "the balance leaves out cash locked in our orders: adding it back for equity and budgets"
+            )
+        elif abs(moved_cash) < Decimal("0.5"):
+            self._cash_is_net = False
+            log.info("the balance includes cash locked in our orders")
+
+    def _note_external_flow(self, cash: Decimal, exact: list | None, ts: float) -> None:
+        """Let the daily loss limit follow money moved in or out: deposits, withdrawals, payouts.
+
+        Fills and merges explain every other cash change. Judged only between quiet passes
+        (no fill this pass or the last) because a live fill's cash can settle a pass after
+        it is reported. Without this a withdrawal read as a loss (halt) and a deposit hid one.
+        """
+        quiet = exact == [] and self._last_pass_quiet
+        self._last_pass_quiet = exact == []
+        if exact is None:  # fills inferred from balances: their cash is unknown, start over
+            self._flow_base, self._flow_explained = None, ZERO
+            return
+        self._flow_explained += sum((p * q if side == "SELL" else -p * q for _, side, p, q, _ in exact), ZERO)
+        if self._flow_base is None:
+            self._flow_base, self._flow_explained = cash, ZERO
+            return
+        if not quiet:
+            return
+        flow = cash - self._flow_base - self._flow_explained
+        self._flow_base, self._flow_explained = cash, ZERO
+        if abs(flow) < EXTERNAL_FLOW_MIN:
+            return
+        self.risk.shift_day_start(flow)
+        self.journal.event("external_flow", None, f"{flow:.2f}", ts=ts)
+        log.warning(
+            "cash moved by $%.2f that no fill or merge explains (deposit, withdrawal or reward payout): "
+            "the daily loss limit moves with it",
+            flow,
+        )
+
+    def _locked_in_orders(self) -> Decimal:
+        return sum((o.price * o.size for os in self.resting.values() for o in os if o.side == "BUY"), ZERO)
+
+    def _usable_cash(self, cash: Decimal) -> Decimal:
+        """Cash the bot may put to work: all of it, or up to ``capital.max_cash_usd`` of equity.
+
+        Live, the bot sees the whole wallet; with the cap a larger deposit still trades like
+        the small account the settings were tested on.
+        """
+        cap = self.s.capital.max_cash_usd
+        if cap <= 0:
+            return cash
+        return max(ZERO, min(cash, cap - self._held_value))
 
     # --- market set ----------------------------------------------------------------
 
@@ -191,16 +316,20 @@ class Bot:
             chosen, evaluated = await scan(
                 self.data,
                 self.s,
-                await self.ex.cash(),
+                self._usable_cash(
+                    await self.ex.cash() + (self._locked_in_orders() if self._cash_is_net else ZERO)
+                ),
                 self.now(),
                 smoother=self.smoother,
+                rates=self.rate_history,
                 incumbents=incumbents - stuck,
                 exclude=stuck,
                 exclude_events=frozenset(self._stuck_events),
                 quote_share=quote_share,
                 realized=realized,
+                newcomer_factor=self._newcomer_factor(now_ts),
                 excluded_tagged=self._tagged[1],
-                own_orders=await self.ex.open_orders() if self.ex.live else None,
+                own_orders=self.ex.open_orders if self.ex.live else None,
             )
         except Exception as error:
             log.warning("market scan failed, keeping current markets: %s", error)
@@ -226,8 +355,40 @@ class Bot:
                 c.expected_daily,
                 c.capital,
             )
+        for c in chosen:  # remember what new picks promised, to learn the newcomer factor
+            if c.market.condition_id not in incumbents and c.raw_daily > 0:
+                self.journal.event("pick", c.market.condition_id, f"{c.raw_daily:.4f}", ts=now_ts)
         self.planned_capital = {c.market.condition_id: c.capital for c in chosen}
         self.set_markets([c.market for c in chosen])
+
+    def _newcomer_factor(self, now_ts: float) -> float:
+        """What markets the bot hasn't quoted yet really pay, as a share of their pick estimate.
+
+        A market wins the ranking when its book looks emptiest, and others turn up after we
+        do: over the next 30 min quoted, picks paid 0.29-0.62 of their estimate (r6-r8).
+        Learned from the bot's own last 20 picks (median, kept within 0.2-1); until 3 are
+        measured, ``selection.newcomer_factor``. 1 turns it off.
+        """
+        prior = self.s.selection.newcomer_factor
+        if prior >= 1:
+            return 1.0
+        ratios = []
+        for ts, cid, detail in self.journal.rows(
+            "SELECT ts, condition_id, detail FROM events WHERE kind = 'pick' AND ts <= ? "
+            "ORDER BY ts DESC LIMIT 20",
+            (now_ts - PICK_WINDOW_SECONDS,),
+        ):
+            live, n = self.journal.rows(
+                "SELECT AVG(est_daily), COUNT(*) FROM snapshots "
+                "WHERE condition_id = ? AND ts BETWEEN ? AND ?",
+                (cid, ts, ts + PICK_WINDOW_SECONDS),
+            )[0]
+            promised = float(detail or 0)
+            if promised > 0 and n >= 30:
+                ratios.append(live / promised)
+        if len(ratios) < 3:
+            return prior
+        return min(1.0, max(0.2, statistics.median(ratios)))
 
     # --- one quoting pass ----------------------------------------------------------
 
@@ -252,18 +413,33 @@ class Bot:
             if market.yes_asset in books:
                 books[market.yes_asset] = strip_orders(books[market.yes_asset], market, open_orders)
         cash = await self.ex.cash()
+        locked = sum((o.price * o.size for o in open_orders if o.side == "BUY"), ZERO)
         inventories: dict[str, Inventory] = {}
+        # Markets whose balance read failed this pass: not quoted, but still valued from the last
+        # good read. Dropping them counted their shares as $0, and a few failed reads in a row
+        # halted the bot on a phantom loss (pre-live audit, 2026-11-10).
+        stale: dict[str, Inventory] = {}
         for cid, market in list(markets.items()):
             try:
                 inventories[cid] = await self.ex.inventory(market)
             except Exception as error:  # one broken market must not stop the others
                 log.warning("skipping %s this pass, balance lookup failed: %s", cid, error)
                 del markets[cid]
+                if cid in self.last_inventory:
+                    stale[cid] = self.last_inventory[cid]
 
         exact = await self._exact_fills()  # paper fills happen while the books are read
         if early is not None:
             exact = [*early, *(exact or [])]
+        if exact is None:
+            self._fallback_until = ts
+        else:  # the feed reaches back 15 min: skip what the balances already recorded
+            exact = [f for f in exact if f[4] > self._fallback_until]
         await self._revive_late_fills(exact, markets, dust, books, inventories, open_orders)
+        self._check_cash_basis(cash, locked, exact, inventories)
+        if self._cash_is_net:
+            cash += locked
+        self._note_external_flow(cash, exact, ts)
         resting_mid = dict(self.last_mid)  # the mid while the filled orders were resting
         mids: dict[str, Decimal] = {}
         marks: dict[str, Decimal] = {}  # what held shares are worth (equity, exposure)
@@ -284,11 +460,15 @@ class Bot:
         if exact:
             self._journal_exact_fills(exact, resting_mid)
 
+        stale_marks = {cid: self.last_mark[cid] for cid in stale if cid in self.last_mark}
         exposure = sum(
             (inv.exposure(marks.get(cid, Decimal("0.5"))) for cid, inv in inventories.items()), ZERO
-        )
+        ) + sum((stale[cid].exposure(m) for cid, m in stale_marks.items()), ZERO)
         inventory_full = exposure >= self.s.capital.max_total_inventory_usd
-        buy_budget = cash * Decimal(str(1 - self.s.capital.reserve_fraction))
+        self._held_value = sum(
+            (inventories[cid].value(marks[cid]) for cid in markets if cid in marks), ZERO
+        ) + sum((stale[cid].value(m) for cid, m in stale_marks.items()), ZERO)
+        buy_budget = self._usable_cash(cash) * Decimal(str(1 - self.s.capital.reserve_fraction))
         budgets = self._budgets(buy_budget)
 
         for cid, market in markets.items():
@@ -297,7 +477,9 @@ class Bot:
             mid = mids.get(cid)
             reason = None
             quiet = self.risk.quiet(now)
-            if quiet is not None:
+            if self.halted:  # the daily loss limit: no buys until 00:00 UTC, held shares still offered
+                reason = "daily loss limit reached: only selling held shares until 00:00 UTC"
+            elif quiet is not None:
                 reason = quiet
             elif book is None or mid is None:
                 reason = "no usable order book"
@@ -313,9 +495,8 @@ class Bot:
                     reason = "price jumped, checking it holds"
                 else:
                     reason = self.risk.blackout(market, now)
-            if (
-                quiet is None
-            ):  # a planned quiet spell says nothing about the market: keep it out of the stuck rule
+            if quiet is None and not self.halted:
+                # a planned quiet spell or a halt says nothing about the market: keep it out of the stuck rule
                 self._note_pause(cid, ts, reason, market)
             if reason is not None:
                 exits = []
@@ -344,6 +525,7 @@ class Bot:
                             )
                     self.resting[cid] = kept
                 self.quoted_mid.pop(market.yes_asset, None)
+                self._shares[cid] = (0.0, 0.0)
                 await self._finish_exit_if_flat(cid, market, inventories[cid])
                 if book is not None and mid is not None:  # keep paused markets visible
                     self.journal.snapshot(
@@ -356,6 +538,7 @@ class Bot:
                         est_daily=0.0,
                         yes=float(inventories[cid].yes),
                         no=float(inventories[cid].no),
+                        formula_daily=0.0,
                     )
                 continue
             assert book is not None and mid is not None
@@ -370,7 +553,9 @@ class Bot:
                 budgets.get(cid, ZERO),
                 exit_only=exit_only,
             )
-            cancel_ids, to_place = reconcile(desired, mine, book.tick, self.s.quoting.requote_ticks)
+            cancel_ids, to_place = reconcile(
+                desired, mine, book.tick, self.s.quoting.requote_ticks, min_size=market.reward_min_size
+            )
             await self.ex.cancel(cancel_ids)
             kept = [o for o in mine if o.id not in cancel_ids]
             if self.guard_fired.get(cid, float("-inf")) >= ts:  # the guard fired during this pass
@@ -387,14 +572,14 @@ class Bot:
 
             await self._finish_exit_if_flat(cid, market, inventories[cid])
 
-        inventory_value = sum((inventories[cid].value(marks[cid]) for cid in markets if cid in marks), ZERO)
-        inventory_value += await self._dust_value(dust, books)
+        inventory_value = self._held_value + await self._dust_value(dust, books)
         self.journal.equity(ts, float(cash), float(inventory_value))
-        if self.risk.update_equity(cash + inventory_value, now):
-            log.error("halting: %s", self.risk.halted_reason)
+        if self.risk.update_equity(cash + inventory_value, now) and not self.halted:
+            log.error("halting: %s; only selling held shares until 00:00 UTC", self.risk.halted_reason)
             self.journal.event("halt", None, self.risk.halted_reason or "")
             self.halted = True
-            await self.ex.cancel_all()
+            self._halt_day = now.astimezone(UTC).date()
+            await self.ex.cancel_all()  # the next passes put sells for held shares back
         self.journal.commit()
 
     async def _revive_late_fills(
@@ -477,10 +662,15 @@ class Bot:
         if drain is None:
             return None
         try:
-            return await drain()
+            fills = await drain()
         except Exception as error:
-            log.debug("exact fill feed failed, inferring from balances: %s", error)
+            # once per failure streak: fills are then inferred from balance changes
+            level = logging.DEBUG if self._fill_feed_failing else logging.WARNING
+            log.log(level, "fill feed failed, inferring fills from balances: %s", error)
+            self._fill_feed_failing = True
             return None
+        self._fill_feed_failing = False
+        return fills
 
     def _journal_exact_fills(
         self, fills: list[tuple[str, str, Decimal, Decimal, float]], mids: dict[str, Decimal]
@@ -506,6 +696,9 @@ class Bot:
         (2026-11-08 18:21 read 20 NO bought at 0.81 as -$7.80 through the size-adjusted
         mid), but a bid above the old price is. Never tight while we watched: the mid.
         """
+        settled = self._settled.get(cid)
+        if settled is not None:  # settled: the shares are worth their payout, not the last price
+            return settled
         tight = touch_mid(book)
         if tight is not None:
             self._tight[cid] = (ts, tight)
@@ -680,9 +873,15 @@ class Bot:
     def _snapshot(
         self, ts: float, market: MarketInfo, book: Any, mid: Decimal, resting: list[Order], inv: Inventory
     ) -> None:
-        mine = side_scores(((o.asset_id, o.side, o.price, o.size) for o in resting), market, mid)
-        others = competitor_scores(book, market, mid)  # the book is already without our orders
-        share = estimated_share(mine, others, float(mid))
+        at = scoring_mid(book, market, resting, mid)  # Polymarket's midpoint, our orders included
+        mine = side_scores(((o.asset_id, o.side, o.price, o.size) for o in resting), market, at)
+        others = competitor_scores(book, market, at)  # the book is already without our orders
+        share = estimated_share(mine, others, float(at))
+        # The published rule without the planning cap (alone = the whole pool): with the
+        # capped figure, the live payout tells apart "the cap is too careful" from "the rule
+        # as we read it is wrong" (research/minute_report.py found pools empty for hours).
+        formula = estimated_share(mine, others, float(at), max_share=1.0)
+        self._shares[market.condition_id] = (share, formula)
         bids = [
             o.price if o.asset_id == market.yes_asset else ONE - o.price
             for o in resting
@@ -708,6 +907,7 @@ class Bot:
             est_daily=share * float(market.daily_rate),
             yes=float(inv.yes),
             no=float(inv.no),
+            formula_daily=formula * float(market.daily_rate),
         )
 
     # --- housekeeping --------------------------------------------------------------
@@ -723,53 +923,165 @@ class Bot:
             log.warning("could not list held positions: %s", error)
             return
         for market in markets:
+            if not self.journal.knows_market(market.condition_id):
+                # Not from this bot: the user's own bet, or shares from a run with another
+                # journal. Selling it would be a trade nobody asked for.
+                log.warning(
+                    "leaving the position in %s alone: this bot (journal) never quoted that market",
+                    market.question[:70],
+                )
+                continue
             self._remember_assets(market)
             if market.condition_id not in self.markets:
                 self.exiting[market.condition_id] = market
-                self.journal.market(market)
                 log.info("unwinding leftover position in %s", market.question[:70])
+
+    async def redeem_settled(self) -> None:
+        """Collect the payout of settled markets the bot still holds shares in.
+
+        Settled shares can't be sold any more. They used to stay valued at the last price (a
+        lost market's loss never reached the daily loss limit) and winnings waited for a claim
+        on the website. Now they are valued at their payout and redeemed. Only markets in
+        this journal are touched: other positions on the account are not the bot's.
+        """
+        settled = getattr(self.ex, "settled", None)
+        if settled is None:
+            return
+        try:
+            held = await settled()
+        except Exception as error:
+            log.warning("could not list settled positions: %s", error)
+            return
+        now_ts = self.clock()
+        for cid, legs in held.items():
+            if cid in self._redeemed or not self.journal.knows_market(cid):
+                continue
+            market = self.markets.get(cid) or self.exiting.get(cid) or self.dust.get(cid)
+            if market is not None:
+                asset, _, price = legs[0]
+                self._settled[cid] = price if asset == market.yes_asset else ONE - price
+            if now_ts < self._redeem_after.get(cid, 0.0):
+                continue
+            first_try = cid not in self._redeem_after
+            self._redeem_after[cid] = now_ts + REDEEM_RETRY_SECONDS
+            payout = sum((size * price for _, size, price in legs), ZERO)
+            name = market.question[:60] if market is not None else cid
+            try:
+                done = await self.ex.redeem(cid, market)
+            except Exception as error:
+                log.warning("redeem failed for %s, retrying later: %s", name, error)
+                continue
+            if not done:
+                if first_try:  # retried every hour without repeating this
+                    log.warning(
+                        "settled but not redeemed: %s pays $%.2f (valued at that). "
+                        "If it stays, claim it on polymarket.com",
+                        name,
+                        payout,
+                    )
+                continue
+            self._redeemed.add(cid)
+            self._flow_explained += payout  # the payout lands in cash: not a deposit
+            self.journal.event("redeem", cid, f"{payout:.4f}")
+            log.info("settled market redeemed: %s paid $%.2f", name, payout)
 
     async def merge_pairs(self) -> None:
         self._last_merge = self.clock()
         for cid, market in {**self.exiting, **self.markets}.items():
-            merged = await self.ex.merge(market)
+            try:
+                merged = await self.ex.merge(market)
+            except Exception as error:  # a network blip here used to end the whole run (live only)
+                log.warning("merge check failed for %s, retrying next time: %s", market.question[:50], error)
+                continue
             if merged <= 0:
                 continue
             self.journal.event("merge", cid, str(merged))
+            self._flow_explained += merged  # pairs back into cash: not a deposit
             log.info("merged %s YES+NO pairs back into cash", merged)
             previous = self.last_inventory.get(cid)
             if previous is not None:  # a merge is not a fill
                 self.last_inventory[cid] = Inventory(previous.yes - merged, previous.no - merged)
 
     async def check_scoring(self) -> None:
-        """Ask Polymarket whether our orders really score; flags model mismatches."""
+        """Ask Polymarket whether our orders really score; flags model mismatches.
+
+        Every check is journaled per market ("scoring", "<scoring>/<orders>"), so the report
+        can show how often our quotes really count, the first thing the live run must answer.
+        """
         self._last_scoring = self.clock()
-        ids = [o.id for orders in self.resting.values() for o in orders]
+        by_market = {cid: [o.id for o in orders] for cid, orders in self.resting.items() if orders}
+        ids = [order_id for order_ids in by_market.values() for order_id in order_ids]
         try:
             scoring = await self.ex.scoring(ids)
         except Exception as error:
-            log.debug("scoring check failed: %s", error)
+            log.warning("scoring check failed: %s", error)
             return
+        for cid, order_ids in by_market.items():
+            checked = [order_id for order_id in order_ids if order_id in scoring]
+            if checked:
+                ok = sum(1 for order_id in checked if scoring[order_id])
+                self.journal.event("scoring", cid, f"{ok}/{len(checked)}")
         missing = [order_id for order_id, ok in scoring.items() if not ok]
         if missing:
             log.warning("%d of %d resting orders are not scoring rewards", len(missing), len(scoring))
             self.journal.event("not_scoring", None, ",".join(missing))
 
-    async def record_rewards(self) -> None:
-        """Once per UTC day, store yesterday's paid rewards per market (live only)."""
-        today = self.now().astimezone(UTC).date()
-        if self._rewards_day == today.isoformat():
+    async def check_reward_share(self) -> None:
+        """Ask Polymarket what share of each market's pool we earn right now (live only).
+
+        The daily payout takes a day to say whether the reward estimate is right; this
+        answers within minutes. Each market we have orders in is journaled with
+        Polymarket's figure next to the bot's estimate and the uncapped published rule.
+        Polymarket's figure is stored as returned (read as a percentage); a market missing
+        from its answer counts as 0.
+        """
+        ask = getattr(self.ex, "reward_percentages", None)
+        if ask is None:
             return
-        self._rewards_day = today.isoformat()
-        earnings = getattr(self.ex, "earnings", None)
-        if earnings is None:
-            return
-        day = (today - timedelta(days=1)).isoformat()
         try:
-            for condition_id, amount in (await earnings(day)).items():
-                self.journal.reward(day, condition_id, float(amount))
+            polymarket = await ask()
         except Exception as error:
-            log.debug("reward lookup failed: %s", error)
+            log.warning("live reward share lookup failed: %s", error)
+            return
+        ts = self.clock()
+        for cid, orders in self.resting.items():
+            if not orders:
+                continue
+            real = float(polymarket.get(cid, 0.0))
+            est, rule = self._shares.get(cid, (0.0, 0.0))
+            self.journal.reward_share(ts, cid, real, est * 100, rule * 100)
+            market = self.markets.get(cid) or self.exiting.get(cid) or self._known.get(cid)
+            log.info(
+                "reward share %s: Polymarket %.2f%% | bot estimate %.1f%% (published rule %.1f%%)",
+                market.question[:50] if market else cid[:12],
+                real,
+                est * 100,
+                rule * 100,
+            )
+        self.journal.commit()
+
+    async def record_rewards(self) -> None:
+        """Every hour, store the rewards paid per market for today and the last few UTC days.
+
+        Live only. A day's payout can show up hours after midnight: a single look right at
+        00:00 would miss it for good, and the paid-vs-estimated check is the point of the
+        first live run.
+        """
+        earnings = getattr(self.ex, "earnings", None)
+        if earnings is None or self.clock() - self._last_rewards < REWARDS_CHECK_SECONDS:
+            return
+        self._last_rewards = self.clock()
+        today = self.now().astimezone(UTC).date()
+        for back in range(REWARDS_DAYS_BACK + 1):
+            day = (today - timedelta(days=back)).isoformat()
+            try:
+                paid = await earnings(day)
+            except Exception as error:
+                log.warning("reward lookup for %s failed, retrying in an hour: %s", day, error)
+                return
+            for condition_id, amount in paid.items():
+                self.journal.reward(day, condition_id, float(amount))
+        self.journal.commit()
 
     async def heartbeat_loop(self) -> None:
         while not self.stopping:
@@ -790,9 +1102,11 @@ class Bot:
             handle = None
             try:
                 handle = await self.data.subscribe(MarketSpec(asset_ids=assets, custom_feature_enabled=True))
+                self._guard_failing = False
                 while not self.stopping and sorted(self.quoted_mid) == assets:
                     try:
-                        event = await asyncio.wait_for(handle.__anext__(), timeout=15)
+                        # short: a newly quoted market waits at most this long for its guard
+                        event = await asyncio.wait_for(handle.__anext__(), timeout=2)
                     except TimeoutError:
                         continue
                     for asset, best_bid, best_ask in _event_tops(event):
@@ -800,7 +1114,10 @@ class Bot:
             except StopAsyncIteration:
                 pass
             except Exception as error:
-                log.debug("websocket guard reconnecting: %s", error)
+                # once per failure streak: a guard that never connects must be visible
+                level = logging.DEBUG if self._guard_failing else logging.WARNING
+                log.log(level, "websocket guard reconnecting: %s", error)
+                self._guard_failing = True
                 await asyncio.sleep(5)
             finally:
                 if handle is not None:
@@ -868,36 +1185,110 @@ class Bot:
             cross = getattr(self.ex, "cross_top", None)  # paper: what live would already have filled
             if cross is not None:
                 cross(market, best_bid, best_ask)
-            await self.ex.cancel_market(market)
+            try:
+                await self.ex.cancel_market(market)
+            except Exception as error:  # the price is running: don't leave the quotes up
+                log.warning("guard cancel failed (%s), cancelling everything", error)
+                await self.ex.cancel_all()
             self.resting[condition_id] = []
         self.journal.event("guard", condition_id, f"mid {quoted} -> {mid}")
         log.warning("guard: price jumped %s -> %s, quotes pulled", quoted, mid)
 
     # --- main ----------------------------------------------------------------------
 
+    async def refresh_reward_terms(self) -> None:
+        """Re-read the pool, minimum size and band of the markets we quote, once a minute.
+
+        Polymarket changes them within minutes and the market scan reads them every 10: on
+        2026-11-12 some 630 listed rates changed every 4 minutes, and r13 counted a pool at
+        $20/day for the 8 minutes after it was cut to $2 with its minimum size raised from 20
+        to 50 shares (our quotes no longer scored at all). Worse terms: choose again now.
+        """
+        now_ts = self.clock()
+        if now_ts - self._last_terms < TERMS_CHECK_SECONDS:
+            return
+        self._last_terms = now_ts
+        for cid, market in list(self.markets.items()):
+            try:
+                terms = await reward_terms(self.data, market, self.now())
+            except Exception as error:
+                log.debug("reward terms of %s unavailable: %s", market.question[:50], error)
+                continue
+            before = (market.daily_rate, market.reward_min_size, market.reward_max_spread)
+            if terms is None or terms == before or self.markets.get(cid) is not market:
+                continue
+            rate, min_size, band = terms
+            changed = dataclasses.replace(
+                market, daily_rate=rate, reward_min_size=min_size, reward_max_spread=band
+            )
+            self.markets[cid] = changed
+            register = getattr(self.ex, "register", None)
+            if register is not None:
+                register(changed)
+            detail = (
+                f"${before[0]:.0f}/day, min {before[1]:.0f}, band {before[2]} -> "
+                f"${rate:.0f}/day, min {min_size:.0f}, band {band}"
+            )
+            self.journal.event("terms", cid, detail)
+            log.info("reward terms of %s changed: %s", market.question[:60], detail)
+            cut = rate < before[0] * Decimal(str(1 - TERMS_CUT_RESCAN))
+            if cut or min_size > before[1] or band < before[2]:
+                self._last_select = float("-inf")  # the next loop pass starts a rescan
+
+    async def _rescan(self) -> None:
+        """A rescan beside the quote loop: it takes ~45 s (mostly the trade replay), during
+        which the loop used to stop requoting and selling."""
+        try:
+            await self.select_markets()
+        except Exception:
+            log.exception("market rescan failed, keeping current markets")
+
+    def _resume_after_halt(self) -> None:
+        """A new UTC day after a loss-limit halt: quote again.
+
+        Until then the passes keep running in halt mode: no buys, held shares offered at the
+        cheapest other seller (a halt used to cancel those too, leaving up to ~$30 of shares
+        unmanaged until midnight).
+        """
+        self.halted = False
+        self.risk.clear_halt()
+        self.journal.event("resume_after_halt", None, "")
+        log.warning("new UTC day: quoting again after yesterday's loss-limit halt")
+
     async def run(self, max_steps: int | None = None) -> None:
         tasks = []
         if self.ex.live:
             await self.ex.cancel_all()  # start from a clean slate
             await self.adopt_positions()
+            await self.redeem_settled()
             if self.s.runtime.heartbeat:
                 tasks.append(asyncio.create_task(self.heartbeat_loop()))
         if self.s.runtime.websocket_guard and hasattr(self.data, "subscribe"):
             tasks.append(asyncio.create_task(self.guard_loop()))
         steps = 0
         try:
-            while not self.halted:
+            while True:
+                if self.halted:
+                    if not self.s.risk.resume_next_day:
+                        break
+                    if self.now().astimezone(UTC).date() != self._halt_day:
+                        self._resume_after_halt()
                 if self.risk.stop_requested():
                     log.info("STOP file found, shutting down")
                     break
+                await self.refresh_reward_terms()
                 sel = self.s.selection
                 every = (
                     min(sel.reselect_minutes, sel.snipe_reselect_minutes)
                     if sel.snipe_enabled
                     else sel.reselect_minutes
                 )
-                if self.clock() - self._last_select >= every * 60:
-                    await self.select_markets()
+                scanning = self._scan_task is not None and not self._scan_task.done()
+                if self.clock() - self._last_select >= every * 60 and not scanning and not self.halted:
+                    if self.markets or self.exiting:
+                        self._scan_task = asyncio.create_task(self._rescan())
+                    else:  # nothing to quote yet: wait for the scan
+                        await self.select_markets()
                 try:
                     await self.step()
                     self._errors = 0
@@ -915,8 +1306,11 @@ class Bot:
                         await asyncio.sleep(60)
                 if self.clock() - self._last_merge >= self.s.runtime.merge_minutes * 60:
                     await self.merge_pairs()
+                    if self.ex.live:
+                        await self.redeem_settled()
                 if self.ex.live and self.clock() - self._last_scoring >= SCORING_CHECK_SECONDS:
                     await self.check_scoring()
+                    await self.check_reward_share()
                 await self.record_rewards()
                 steps += 1
                 if max_steps is not None and steps >= max_steps:
@@ -924,6 +1318,8 @@ class Bot:
                 await asyncio.sleep(self.s.runtime.refresh_seconds)
         finally:
             self.stopping = True
+            if self._scan_task is not None:
+                tasks.append(self._scan_task)
             for task in tasks:
                 task.cancel()
             with contextlib.suppress(Exception):

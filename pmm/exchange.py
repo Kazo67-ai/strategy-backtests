@@ -23,6 +23,20 @@ from pmm.rewards import overlay_orders
 log = logging.getLogger(__name__)
 BASE_UNITS = Decimal(10) ** 6  # pUSD and outcome tokens have 6 decimals
 BOOK_BATCH = 100  # POST /books accepted 500 ids per request in real-server tests (Oct 2026)
+TRADE_OVERLAP_SECONDS = 900.0  # each fill-feed read reaches this far behind the newest trade seen
+MAX_TRADES_PER_READ = 1000
+
+
+def is_v2_asset(asset_id: str, fallback: bool = False) -> bool:
+    """Whether an asset is a Polymarket V2 position id (it has its own balance endpoint).
+
+    Read from the id itself, as the SDK does: the scan's market listing doesn't say.
+    """
+    try:
+        from polymarket._internal.protocol import is_v2_position_id
+    except ImportError:  # pragma: no cover - pinned SDK has it (tests/test_sdk_contract.py)
+        return fallback
+    return is_v2_position_id(asset_id)
 
 
 def book_from_sdk(ob: Any) -> Book:
@@ -74,6 +88,7 @@ class LiveExchange:
         self._heartbeat_id = ""
         self._merges_disabled = False
         self._since = time.time()
+        self._newest_trade = self._since
         self._seen_trades: set[str] = set()
 
     @classmethod
@@ -134,7 +149,10 @@ class LiveExchange:
             await self.client.cancel_orders(order_ids=order_ids)
 
     async def cancel_market(self, market: MarketInfo) -> None:
-        await self.client.cancel_market_orders(market=market.condition_id)
+        # The API takes a market *and* a token (clob-openapi OrderMarketCancelParams), so one call
+        # per token; market-only calls are accepted too but the docs don't say they reach both.
+        for asset_id in (market.yes_asset, market.no_asset):
+            await self.client.cancel_market_orders(market=market.condition_id, asset_id=asset_id)
 
     async def cancel_all(self) -> None:
         await self.client.cancel_all()
@@ -144,7 +162,7 @@ class LiveExchange:
         return Decimal(result.balance) / BASE_UNITS
 
     async def inventory(self, market: MarketInfo) -> Inventory:
-        asset_type = "CONDITIONAL-V2" if market.v2 else "CONDITIONAL"
+        asset_type = "CONDITIONAL-V2" if is_v2_asset(market.yes_asset, market.v2) else "CONDITIONAL"
         yes = await self.client.get_balance_allowance(asset_type=asset_type, asset_id=market.yes_asset)
         no = await self.client.get_balance_allowance(asset_type=asset_type, asset_id=market.no_asset)
         return Inventory(Decimal(yes.balance) / BASE_UNITS, Decimal(no.balance) / BASE_UNITS)
@@ -168,7 +186,65 @@ class LiveExchange:
         except PolymarketError as error:
             log.warning("merge failed for %s: %s", market.condition_id, error)
             return ZERO
+        await self._refresh_balances(market)
         return pairs
+
+    async def settled(self) -> dict[str, list[tuple[str, Decimal, Decimal]]]:
+        """Shares still held in settled markets: {condition id: [(asset id, shares, payout per share)]}.
+
+        Winning shares pay 1, losing ones 0; neither can be sold any more, only redeemed.
+        """
+        held: dict[str, list[tuple[str, Decimal, Decimal]]] = {}
+        async for position in self.client.list_positions(status="REDEEMABLE").iter_items():
+            size = Decimal(position.current_size)
+            if size > 0:
+                held.setdefault(str(position.condition_id), []).append(
+                    (str(position.asset_id), size, Decimal(position.current_price))
+                )
+        return held
+
+    async def redeem(self, condition_id: str, market: MarketInfo | None = None) -> bool:
+        """Collect a settled market's payout as pUSD. Gasless wallets need the Relayer API key."""
+        from polymarket.errors import PolymarketError, UserInputError
+
+        if self._merges_disabled:
+            return False
+        try:
+            handle = await self.client.redeem_positions(condition_id=condition_id)
+            await handle.wait()
+        except UserInputError as error:
+            log.warning("cannot redeem %s (claim it on polymarket.com): %s", condition_id, error)
+            return False
+        except PolymarketError as error:
+            log.warning("redeem failed for %s, retrying later: %s", condition_id, error)
+            return False
+        await self._refresh_balances(market)
+        return True
+
+    async def _refresh_balances(self, market: MarketInfo | None) -> None:
+        """Ask Polymarket to re-read our balances from the chain after a merge or a redemption.
+
+        The order server keeps its own copy of each balance; after an on-chain merge it
+        could still show the merged shares, and sells of them would be refused. The SDK
+        does the same refresh after approvals, through the same internal request.
+        """
+        try:
+            from polymarket._internal.actions.account import build_update_balance_allowance_request
+            from polymarket._internal.wallet import signature_type_for
+
+            ctx = self.client._ctx
+            signature_type = signature_type_for(ctx.wallet_type)
+            targets: list[tuple[str, str | None]] = [("COLLATERAL", None)]
+            if market is not None:
+                conditional = "CONDITIONAL-V2" if is_v2_asset(market.yes_asset, market.v2) else "CONDITIONAL"
+                targets += [(conditional, market.yes_asset), (conditional, market.no_asset)]
+            for asset_type, asset_id in targets:
+                path, params = build_update_balance_allowance_request(
+                    asset_type=asset_type, asset_id=asset_id, signature_type=signature_type
+                )
+                await ctx.secure_clob.get_bytes(path, params=params)
+        except Exception as error:
+            log.warning("balance refresh after a merge failed (balances may lag a few minutes): %s", error)
 
     async def heartbeat(self) -> None:
         """Dead-man switch: if no heartbeat reaches Polymarket for ~10 s, it cancels
@@ -185,6 +261,10 @@ class LiveExchange:
         if not order_ids:
             return {}
         return await self.client.get_orders_scoring(order_ids=order_ids)
+
+    async def reward_percentages(self) -> dict[str, float]:
+        """Polymarket's current share of each market's reward pool for this account."""
+        return {str(cid): float(pct) for cid, pct in (await self.client.get_reward_percentages()).items()}
 
     async def held_markets(self) -> list[MarketInfo]:
         """Markets where the account holds at least one share (to unwind after a restart)."""
@@ -207,14 +287,31 @@ class LiveExchange:
         """Our maker fills since the last call: (asset id, side, price, shares, ts).
 
         Read from the account's trade history, so a fill is priced at the order that really
-        filled, also when it settles after a requote.
+        filled, also when it settles after a requote. Every page since shortly before the
+        newest trade seen is read (only the first page was before: fine for one market, not
+        for a busy account).
         """
-        page = await self.client.list_account_trades().first_page()
-        wallet = str(self.client.wallet).lower()
-        return parse_maker_fills(page.items, wallet, self._since, self._seen_trades)
+        after = max(self._since, self._newest_trade - TRADE_OVERLAP_SECONDS)
+        trades = []
+        # maker_address is required by the API (clob-openapi /data/trades); without it a deposit
+        # wallet's trades could be looked up under the signing key's address instead.
+        wallet = str(self.client.wallet)
+        listing = self.client.list_account_trades(after=str(int(after)), maker_address=wallet)
+        async for trade in listing.iter_items():
+            trades.append(trade)
+            if len(trades) >= MAX_TRADES_PER_READ:
+                break
+        if trades:
+            newest = max(t.matched_at.timestamp() for t in trades)
+            self._newest_trade = max(self._newest_trade, min(newest, time.time()))
+        return parse_maker_fills(trades, wallet.lower(), self._since, self._seen_trades)
 
     async def earnings(self, date: str) -> dict[str, Decimal]:
-        """Liquidity rewards paid for one UTC day (YYYY-MM-DD), per market."""
+        """Liquidity rewards paid for one UTC day (YYYY-MM-DD), per market.
+
+        Payouts arrive as pUSD, the trading cash, a few minutes after 00:00 UTC (on-chain,
+        2026-11-10), even though reward configs list USDC.e as their asset.
+        """
         totals: dict[str, Decimal] = {}
         async for row in self.client.list_user_earnings_for_day(date=date).iter_items():
             key = str(row.condition_id)
@@ -232,8 +329,8 @@ def parse_maker_fills(
     fills = []
     for trade in trades:
         ts = trade.matched_at.timestamp()
-        if trade.id in seen or ts < since:
-            continue
+        if trade.id in seen or ts < since or getattr(trade, "status", None) == "FAILED":
+            continue  # a FAILED trade never settled: no shares changed hands
         seen.add(trade.id)
         for maker in trade.maker_orders:
             if str(maker.maker_address).lower() == wallet:

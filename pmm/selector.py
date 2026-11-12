@@ -12,7 +12,9 @@ import dataclasses
 import logging
 import re
 import statistics
+import time
 from collections import deque
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -28,6 +30,7 @@ from pmm.rewards import (
     competitor_scores,
     estimated_share,
     max_spread_to_price,
+    scoring_mid,
     side_scores,
     strip_orders,
 )
@@ -52,6 +55,7 @@ class Candidate:
     trading_daily: float | None = None  # replayed trading P&L $/day (negative = cost)
     measured: bool = False  # False: no trade history, trading_daily is the prior
     book: Any = field(default=None, repr=False)  # the book it was priced on
+    raw_daily: float = 0.0  # expected_daily before the newcomer factor (what the pick promised)
 
     @property
     def eligible(self) -> bool:
@@ -84,11 +88,13 @@ def market_from_reward(reward_market: Any, now: datetime) -> MarketInfo | None:
     rate = _active_rate(reward_market.rewards_config, now)
     if rate <= 0:
         return None
-    starts = [c.start_date for c in reward_market.rewards_config if c.start_date <= now]
+    # Pool age from the market's creation, not its reward period: Polymarket renews most
+    # periods at 00:00 UTC (2026-11-11: 1,940 of the top 3,000 "started" that day, Bank of
+    # Russia included though it paid the day before), so every renewed pool looked new until
+    # 06:00 and skipped the wide-book check (r12 quoted a book 6x the band). A long-listed
+    # market given its first pool today is then not sniped: the safe side.
     created = getattr(reward_market, "created_at", None)
-    if created is not None:
-        starts.append(created)
-    pool_age = (now - max(starts)).total_seconds() / 3600 if starts else None
+    pool_age = None if created is None else (now - created).total_seconds() / 3600
     return MarketInfo(
         condition_id=str(reward_market.condition_id),
         question=reward_market.question,
@@ -105,6 +111,23 @@ def market_from_reward(reward_market: Any, now: datetime) -> MarketInfo | None:
         pool_age_hours=pool_age,
         event_id=str(getattr(reward_market, "event_id", "") or "") or None,
     )
+
+
+async def reward_terms(
+    client: Any, market: MarketInfo, now: datetime
+) -> tuple[Decimal, Decimal, Decimal] | None:
+    """One market's reward terms right now: ($/day, minimum size, band). None: not listed."""
+    if market.market_id is None:
+        return None
+    listing = client.list_reward_markets(market_id=int(market.market_id), page_size=100)
+    async for reward_market in listing.iter_items():
+        if str(reward_market.condition_id) == market.condition_id:
+            return (
+                _active_rate(reward_market.rewards_config, now),
+                Decimal(reward_market.rewards_min_size),
+                max_spread_to_price(reward_market.rewards_max_spread),
+            )
+    return None
 
 
 def market_from_gamma(market: Any) -> MarketInfo | None:
@@ -220,10 +243,11 @@ def evaluate(market: MarketInfo, book: Book, settings: Settings, deployable: Dec
     candidate.bid = yes_buy.price
     candidate.ask = 1 - no_buy.price
     candidate.capital = sum((o.price * o.size for o in buys), Decimal(0))
-    mine = side_scores(((o.asset_id, o.side, o.price, o.size) for o in buys), market, mid)
-    others = competitor_scores(book, market, mid)
+    at = scoring_mid(book, market, buys, mid)  # Polymarket's midpoint once our quotes rest
+    mine = side_scores(((o.asset_id, o.side, o.price, o.size) for o in buys), market, at)
+    others = competitor_scores(book, market, at)
     candidate.competition = (others[0] + others[1]) / 2
-    candidate.share = estimated_share(mine, others, float(mid))
+    candidate.share = estimated_share(mine, others, float(at))
     candidate.expected_daily = candidate.share * float(market.daily_rate)
 
     width = (book.best_ask - book.best_bid) / market.reward_max_spread
@@ -250,6 +274,10 @@ def evaluate(market: MarketInfo, book: Book, settings: Settings, deployable: Dec
         candidate.reasons.append(f"contested (our share {candidate.share:.0%})")
     if float(market.volume_24h) < sel.min_volume_24h:
         candidate.reasons.append(f"thin trading (${float(market.volume_24h):,.0f} in 24 h)")
+    if sel.max_volume_24h and float(market.volume_24h) > sel.max_volume_24h:
+        candidate.reasons.append(f"busy (${float(market.volume_24h):,.0f} traded in 24 h)")
+    if sel.max_daily_rate and float(market.daily_rate) > sel.max_daily_rate:
+        candidate.reasons.append(f"pool ${float(market.daily_rate):.0f}/day above max_daily_rate")
     if candidate.expected_daily < settings.selection.min_expected_daily_reward:
         candidate.reasons.append(
             f"~${candidate.expected_daily:.2f}/day < ${settings.selection.min_expected_daily_reward:.2f}"
@@ -360,8 +388,13 @@ def apply_quote_share(candidates: list[Candidate], settings: Settings, quote_sha
 
 
 class RewardSmoother:
-    """Median of each market's last few reward estimates: one-scan spikes (up to x7 on
-    real books) should not make the bot switch markets."""
+    """Median of each market's last few share estimates: one-scan spikes (up to x7 on
+    real books) should not make the bot switch markets.
+
+    The share of the pool is smoothed, not the dollars: Polymarket changes a pool's rate
+    within minutes (r13: $27 to $2/day between two scans), and a cut must count at once
+    instead of being outvoted by two estimates made at the old rate.
+    """
 
     def __init__(self, scans: int) -> None:
         self.scans = max(1, scans)
@@ -371,9 +404,30 @@ class RewardSmoother:
         for c in candidates:
             if c.mid is None:
                 continue
+            rate = float(c.market.daily_rate)
             past = self._history.setdefault(c.market.condition_id, deque(maxlen=self.scans))
-            past.append(c.expected_daily)
-            c.expected_daily = statistics.median(past)
+            past.append(c.expected_daily / rate if rate > 0 else 0.0)
+            c.expected_daily = statistics.median(past) * rate
+
+
+class RateHistory:
+    """Every listed pool's rate at the last few scans: a rate counts once it has lasted.
+
+    Polymarket raises a pool for minutes at a time and cuts it again (2026-11-12: about 630
+    listed rates changed every 4 minutes). r13 followed such raises through three markets in
+    40 minutes: each was picked at $20-27/day and cut to $2 within 3 to 20 minutes, twice
+    with the minimum size raised past our quote. A market is therefore valued at its lowest
+    rate of the last ``scans`` scans, and one missing from one of them paid nothing then.
+    """
+
+    def __init__(self, scans: int) -> None:
+        self._past: deque[dict[str, Decimal]] = deque(maxlen=max(1, scans) - 1)
+
+    def floor(self, condition_id: str, rate: Decimal) -> Decimal:
+        return min([rate, *(seen.get(condition_id, Decimal(0)) for seen in self._past)])
+
+    def note(self, rates: dict[str, Decimal]) -> None:
+        self._past.append(rates)
 
 
 async def scan(
@@ -382,13 +436,15 @@ async def scan(
     cash: Decimal,
     now: datetime | None = None,
     smoother: RewardSmoother | None = None,
+    rates: RateHistory | None = None,
     incumbents: frozenset[str] = frozenset(),
     exclude: frozenset[str] = frozenset(),
     exclude_events: frozenset[str] = frozenset(),
     quote_share: dict[str, float] | None = None,
     excluded_tagged: frozenset[str] | None = None,
-    own_orders: list[Order] | None = None,
+    own_orders: list[Order] | Callable[[], Awaitable[list[Order]]] | None = None,
     realized: dict[str, float] | None = None,
+    newcomer_factor: float = 1.0,
 ) -> tuple[list[Candidate], list[Candidate]]:
     """Return (chosen, every evaluated candidate) using live public data."""
     now = now or datetime.now(UTC)
@@ -399,6 +455,7 @@ async def scan(
         order_by="rate_per_day", sort_direction="DESC", page_size=min(500, sel.scan_limit)
     )
     known: set[str] = set()
+    listed: dict[str, Decimal] = {}  # every listed pool's rate right now
 
     async def collect(listing: Any, limit: int) -> None:
         seen = 0
@@ -413,6 +470,10 @@ async def scan(
             market = market_from_reward(reward_market, now)
             if market is None:
                 continue
+            listed[market.condition_id] = market.daily_rate
+            if rates is not None:  # valued at the rate that has lasted; put back before returning
+                lasting = rates.floor(market.condition_id, market.daily_rate)
+                market = dataclasses.replace(market, daily_rate=lasting)
             age = market.pool_age_hours
             if sel.snipe_enabled and age is not None and age <= sel.snipe_max_age_hours:
                 market = dataclasses.replace(market, snipe=True)
@@ -435,6 +496,8 @@ async def scan(
                 order_by=order_by, sort_direction="DESC", page_size=min(500, sel.snipe_scan)
             )
             await collect(newest, sel.snipe_scan)
+    if rates is not None:
+        rates.note(listed)
 
     # A two-sided quote locks about $1 per share, so cheap-to-quote, well-paid pools first.
     passing = [m for m, reasons in pre if not reasons]
@@ -456,6 +519,8 @@ async def scan(
     others = [m for m in passing if not m.snipe and m.condition_id not in incumbents]
     shortlist = snipes + held + others[: sel.book_limit]
     books = await fetch_books(client, [m.yes_asset for m in shortlist]) if shortlist else {}
+    if callable(own_orders):  # read right after the books: the scan before them takes ~45 s
+        own_orders = await own_orders()
     if own_orders:  # live books show our orders; don't count ourselves as competition
         for m in shortlist:
             if m.yes_asset in books:
@@ -481,8 +546,10 @@ async def scan(
     try:
         # Measured separately so the few-trade new pools don't use up the replay budget.
         eligible = [c for c in evaluated if c.eligible]
-        await measure_costs(client, [c for c in eligible if not c.market.snipe], settings)
-        await measure_costs(client, [c for c in eligible if c.market.snipe], settings)
+        await measure_costs(
+            client, [c for c in eligible if not c.market.snipe], settings, incumbents=incumbents
+        )
+        await measure_costs(client, [c for c in eligible if c.market.snipe], settings, incumbents=incumbents)
     except Exception as error:  # selection still works on reward estimates alone
         log.warning("trade-tape cost measurement failed: %s", error)
     # Candidates the replay didn't reach are unmeasured, not free: charge them the prior so
@@ -498,12 +565,26 @@ async def scan(
         if seen is not None and c.mid is not None and seen < c.expected_daily:
             c.expected_daily = seen
     apply_quote_share(evaluated, settings, quote_share or {})
+    # Markets without a live record of their own are scaled by what new picks really paid,
+    # so they compete fairly with quoted markets, whose estimates the live record caps.
+    for c in evaluated:
+        c.raw_daily = c.expected_daily
+        cid = c.market.condition_id
+        if c.mid is not None and cid not in (realized or {}) and cid not in sel.pinned_condition_ids:
+            c.expected_daily *= newcomer_factor
     chosen = choose([c for c in evaluated if c.mid is not None], settings, deployable, incumbents)
+    for c in evaluated:  # the bot counts what a pool pays now, whatever it was valued at
+        if listed[c.market.condition_id] != c.market.daily_rate:
+            c.market = dataclasses.replace(c.market, daily_rate=listed[c.market.condition_id])
     return [await enrich(client, c) for c in chosen], evaluated
 
 
 async def measure_costs(
-    client: Any, candidates: list[Candidate], settings: Settings, days: float = 7
+    client: Any,
+    candidates: list[Candidate],
+    settings: Settings,
+    days: float = 7,
+    incumbents: frozenset[str] = frozenset(),
 ) -> None:
     """Replay the last ``days`` of real trades against our quotes for the best candidates.
 
@@ -518,8 +599,24 @@ async def measure_costs(
     ranked = sorted(candidates, key=lambda c: c.daily_return, reverse=True)[: sel.measure_limit]
     for c in ranked:
         m = c.market
-        mids = minute_grid(await price_points(client, m.yes_asset, days))
-        prints = await trade_prints(client, m.condition_id, m.yes_asset, days, limit=4000)
+        # One market's slow download used to abandon the replay for every candidate after it
+        # (7 of 8 rescans on 2026-11-10 picked markets with no cost check): retry it once,
+        # then charge just that market the prior.
+        for attempt in range(2):
+            try:
+                mids = minute_grid(await price_points(client, m.yes_asset, days))
+                prints = await trade_prints(client, m.condition_id, m.yes_asset, days, limit=4000)
+                break
+            except Exception as error:
+                if attempt == 1:
+                    log.info("trade tape of %s unavailable (%s): charged the prior", m.question[:50], error)
+                    mids, prints = [], []
+        if sel.calm_minutes > 0 and m.condition_id not in incumbents:
+            since = time.time() - sel.calm_minutes * 60
+            recent = [p for t, p in mids if t >= since]
+            if len(recent) >= 2 and max(recent) - min(recent) >= r.vol_move_limit - 1e-9:
+                moved = max(recent) - min(recent)
+                c.reasons.append(f"moved {moved:.2f} in the last {sel.calm_minutes:g} min (just jumped)")
         if len(mids) < 120 or not prints:
             c.trading_daily, c.measured = -sel.unmeasured_cost_per_day, False
             if c.net_daily <= 0:
@@ -580,8 +677,9 @@ def share_at(c: Candidate, settings: Settings, band: float) -> float:
     mid = adjusted_mid(c.book, c.market.reward_min_size)
     if mid is None or len(buys) < 2:
         return 0.0
-    mine = side_scores(((o.asset_id, o.side, o.price, o.size) for o in buys), c.market, mid)
-    return estimated_share(mine, competitor_scores(c.book, c.market, mid), float(mid))
+    at = scoring_mid(c.book, c.market, buys, mid)
+    mine = side_scores(((o.asset_id, o.side, o.price, o.size) for o in buys), c.market, at)
+    return estimated_share(mine, competitor_scores(c.book, c.market, at), float(at))
 
 
 def rescale_share(share: float, from_band: float, to_band: float) -> float:

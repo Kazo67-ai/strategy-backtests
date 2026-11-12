@@ -127,3 +127,20 @@ def test_pause_exits_join_the_cheapest_other_seller():
     assert [(o.asset_id, o.side, o.price, o.size) for o in held_yes] == [(YES, "SELL", D("0.41"), D("7.5"))]
     assert pause_exits(market(), b, Inventory(yes=D(3))) == []  # below the exchange minimum
     assert pause_exits(market(), book(bids=(), asks=(("0.41", 50),)), Inventory(no=D(20))) == []
+
+
+def test_a_partly_filled_order_below_the_reward_size_is_replaced():
+    """18.5 of 20 shares left is within the size tolerance but no longer scores."""
+    from decimal import Decimal as D
+
+    from pmm.models import DesiredOrder, Order
+    from pmm.quoting import reconcile
+
+    want = [DesiredOrder("1", "BUY", D("0.48"), D(20))]
+    partly = [Order("o1", "1", "BUY", D("0.48"), D("18.5"))]
+    assert reconcile(want, partly, D("0.01")) == ([], [])  # the old rule kept it
+    assert reconcile(want, partly, D("0.01"), min_size=D(20)) == (["o1"], want)
+    exit_sell = [DesiredOrder("1", "SELL", D("0.52"), D(7))]  # under the minimum by design
+    assert reconcile(
+        exit_sell, [Order("o2", "1", "SELL", D("0.52"), D("6.5"))], D("0.01"), min_size=D(20)
+    ) == ([], [])

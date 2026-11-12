@@ -166,3 +166,68 @@ def test_strip_and_overlay_own_orders_round_trip():
     assert [(l.price, l.size) for l in live.asks] == [(D("0.51"), 120)]
     assert strip_orders(live, m, mine) == raw
     assert strip_orders(raw, m, []) is raw
+
+
+def test_report_shows_paid_vs_estimated_per_day_and_scoring():
+    from datetime import UTC, datetime
+
+    j = Journal(":memory:")
+    j.market(market())
+    day = datetime(2026, 11, 10, tzinfo=UTC).timestamp()
+    for k in range(0, 3601, 60):  # one hour quoted at an estimated $24/day = $1.00
+        j.snapshot(day + k, CID, mid=0.5, est_daily=24.0, formula_daily=48.0)
+    j.reward("2026-11-10", CID, 0.25)
+    j.event("scoring", CID, "2/2")
+    j.event("scoring", CID, "0/2")
+    estimated = report.daily_estimates(j)
+    assert estimated[("2026-11-10", CID)] == pytest.approx(1.0)
+    text = report.render(report.build(j), j)
+    assert "2026-11-10: est. $1.00 (rule $2.00), paid $0.25 (25% of the estimate)" in text
+    assert "orders scoring rewards: 2 of 4 checked (50%" in text
+
+
+def test_paper_reports_have_no_payout_section():
+    j = Journal(":memory:")
+    j.market(market())
+    j.snapshot(0.0, CID, mid=0.5, est_daily=1.0)
+    j.snapshot(60.0, CID, mid=0.5, est_daily=1.0)
+    assert "Rewards per UTC day" not in report.render(report.build(j), j)
+
+
+def test_old_journals_get_the_new_snapshot_column(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "old.sqlite"
+    db = sqlite3.connect(path)
+    db.execute(
+        "CREATE TABLE snapshots (ts REAL, condition_id TEXT, mid REAL, best_bid REAL, best_ask REAL,"
+        " bid REAL, ask REAL, est_share REAL, est_daily REAL, yes REAL, no REAL)"
+    )
+    db.execute("INSERT INTO snapshots VALUES (1, 'c', 0.5, 0.49, 0.51, 0.48, 0.52, 0.1, 1.0, 0, 0)")
+    db.commit()
+    db.close()
+    j = Journal(path)
+    j.snapshot(2.0, "c", mid=0.5, est_daily=1.0, formula_daily=2.0)
+    assert j.rows("SELECT ts, formula_daily FROM snapshots ORDER BY ts") == [(1.0, None), (2.0, 2.0)]
+
+
+def test_report_shows_polymarket_live_share_beside_the_estimate():
+    j = Journal(":memory:")
+    j.market(market())
+    j.snapshot(0.0, CID, mid=0.5, est_daily=5.0)
+    j.reward_share(0.0, CID, 2.0, 50.0, 100.0)
+    j.reward_share(300.0, CID, 4.0, 50.0, 100.0)
+    text = report.render(report.build(j), j)
+    assert "Polymarket's live figure: 3.00% vs bot estimate 50.0% (published rule 100.0%)" in text
+    assert "average of 2 checks" in text
+
+
+def test_markouts_ignore_snapshots_long_after_the_horizon():
+    j = Journal(":memory:")
+    j.market(market())
+    j.snapshot(0.0, CID, mid=0.50, est_daily=1.0)
+    j.snapshot(30.0, CID, mid=0.50, est_daily=1.0)
+    j.snapshot(90000.0, CID, mid=0.10, est_daily=1.0)  # back a day later
+    j.fill(Fill(CID, YES, "BUY", D("0.48"), D(20), D("0.50"), 30.0, "YES"))
+    (r,) = report.build(j)
+    assert "1h" not in r.markouts  # no snapshot within 10 min of the horizon

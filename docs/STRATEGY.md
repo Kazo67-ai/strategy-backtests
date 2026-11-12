@@ -148,6 +148,10 @@ ranking tool, not a forecast: no queue and no real book.
 | `capital.max_markets` | Diversification vs thinner slices | 4 | Four min-size-20 quotes fit $88. Only the day's total has to reach $1 |
 | `selection.max_book_width` | Skip books much wider than the reward band | 3.0 | Wider books traded 7× worse on real data |
 | `selection.measure_limit`, `unmeasured_cost_per_day` | Trade-tape replay per scan; prior cost for markets without trades | 10 / $0.25 | Raise the prior if unmeasured markets keep losing |
+| `selection.calm_minutes` | Skip a market we don't quote yet if it moved `risk.vol_move_limit` this recently | 30 min | Jumps cluster: 32% are followed by another within 30 min vs 2.8% at random (2026-11-10 review) |
+| `selection.max_daily_rate`, `max_volume_24h` | Skip big pools / busy markets | 0 (off) | Pools ≥ $50/day were 9 of 9 jumpy and no market trading > $1k/day was calm (7 days, 304 markets); on test in the strict40 paper run |
+| `selection.newcomer_factor` | How much of a not-yet-quoted market's estimate to believe | 0.5, then the bot's own median of its last 20 picks | Picks paid 0.29–0.62 of their estimate in the next 30 min (r6–r8). 1 turns it off |
+| `capital.max_cash_usd` | How much of the wallet the bot may use | 0 (all) | Set it to the amount you mean to test with (43 in `config.small.toml`), so a larger deposit doesn't change the bot's behaviour |
 | `capital.reserve_fraction` | Safety cash vs reward-earning capital | 0.2 | Keep ≥ 0.15. The reserve lets the bot exit and requote after fills |
 | `quoting.max_inventory_usd` / `capital.max_total_inventory_usd` | How much one-sided risk you accept | $30 / $60 | Lower it if you see repeated one-sided fills in one market |
 | `quoting.skew_ticks_per_clip`, `max_skew_ticks` | How hard quotes lean to shed inventory | 1 / 3 | Raise if inventory lingers. Lower if exits fill at bad prices |
@@ -185,6 +189,7 @@ ranking tool, not a forecast: no queue and no real book.
 | O16 | Time-of-day competition | Nights and weekends may pay more | Run a 48 h in-band competition sampler (outlined in MAKER_PLAYBOOK.md) |
 | O17 | When new pools appear | 79% of the last week's 819 new pools were created on Tue/Wed, mostly at 04:00 and 21:00-23:00 UTC | Rescan every 5 min inside those windows; recurring weekly series pay a median ~$0.80/day |
 | O18 | Noisy reward estimates | Single-scan spikes up to x7 cause needless market switches | Use the median of the last 3 scans and a 30% margin before switching (research/OPTIMIZATIONS.md) |
+| O19 | Reward terms change within minutes | On 2026-11-12 about 630 listed pool rates changed every 4 minutes; pools were raised from $2 to $20-27/day and cut again within 3-30 minutes, some with the minimum size raised from 20 to 50 | Done: quoted markets' terms are re-read every minute (worse terms: rescan at once) and a pool is valued at its lowest rate of the last 3 scans (`rate_stable_scans`). Open: what triggers a raise, and whether our own live orders end one (HANDOFF §7l) |
 
 ### 4.3 When to scale, and when to stop
 

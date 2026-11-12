@@ -9,15 +9,35 @@ import sys
 from decimal import Decimal
 from pathlib import Path
 
+from pmm.awake import keep_awake
 from pmm.config import Settings, load_settings
 
 GEOBLOCK_URL = "https://polymarket.com/api/geoblock"
+TIME_URL = "https://clob.polymarket.com/time"
+MAX_CLOCK_SKEW_SECONDS = 10
+RESTART_SECONDS = 30  # after a crash: wait 30 s, 60 s, ... up to 5 min before restarting
+RESTART_MAX_SECONDS = 300
 
 
 def geoblock() -> dict:
     import httpx
 
     return httpx.get(GEOBLOCK_URL, timeout=10).json()
+
+
+def clock_skew() -> float:
+    """Seconds this computer's clock runs ahead of Polymarket's (negative: behind).
+
+    Every signed request carries the computer's time; a clock that is far off gets requests
+    refused with errors that don't say why.
+    """
+    import time
+
+    import httpx
+
+    before = time.time()
+    server = float(httpx.get(TIME_URL, timeout=10).text)
+    return (before + time.time()) / 2 - server
 
 
 def _public_client():
@@ -39,6 +59,14 @@ async def cmd_check(settings: Settings, _: argparse.Namespace) -> int:
     except Exception as error:
         print(f"geoblock check failed: {error}")
         ok = False
+    try:
+        skew = clock_skew()
+        print(f"computer clock vs Polymarket: {skew:+.0f} s")
+        if abs(skew) > MAX_CLOCK_SKEW_SECONDS:
+            print("  -> turn on automatic time sync in your computer's date & time settings")
+            ok = False
+    except Exception as error:
+        print(f"clock check failed: {error}")
     if not settings.secrets.private_key:
         print("PM_PRIVATE_KEY not set: paper trading only (see docs/GUIDE.md, step 3).")
         return 0 if ok else 1
@@ -61,10 +89,46 @@ async def cmd_check(settings: Settings, _: argparse.Namespace) -> int:
         print(
             f"relayer API key: {'set' if has_relayer else 'missing (needed for merges on gasless wallets)'}"
         )
+        cap = settings.capital.max_cash_usd
+        usable = "the whole balance" if cap <= 0 else f"up to ${cap:.2f}"
+        print(f"bot may use: {usable} (capital.max_cash_usd)")
+        ok &= await _check_account_reads(exchange)
     finally:
         await exchange.close()
     print("ready" if ok else "NOT ready")
     return 0 if ok else 1
+
+
+async def _check_account_reads(exchange) -> bool:
+    """Run every read the live bot makes on the account once, so a broken one shows up here
+    and not hours into a live run (several of them fail quietly inside the bot)."""
+    from datetime import UTC, datetime, timedelta
+
+    yesterday = (datetime.now(UTC).date() - timedelta(days=1)).isoformat()
+    reads = [
+        ("open orders", exchange.open_orders, lambda r: f"{len(r)} open"),
+        ("held positions", exchange.held_markets, lambda r: f"{len(r)} markets with shares"),
+        ("settled positions", exchange.settled, lambda r: f"{len(r)} markets to redeem"),
+        ("account trades (fill feed)", exchange.drain_fills, lambda r: "readable"),
+        (
+            "live reward share",
+            exchange.reward_percentages,
+            lambda r: f"readable ({len(r)} markets earning now)",
+        ),
+        (
+            f"rewards paid {yesterday}",
+            lambda: exchange.earnings(yesterday),
+            lambda r: f"${sum(r.values()):.2f}",
+        ),
+    ]
+    ok = True
+    for name, call, show in reads:
+        try:
+            print(f"{name}: {show(await call())}")
+        except Exception as error:
+            print(f"{name}: FAILED ({type(error).__name__}: {str(error)[:100]})")
+            ok = False
+    return ok
 
 
 async def cmd_scan(settings: Settings, args: argparse.Namespace) -> int:
@@ -132,43 +196,78 @@ async def cmd_costs(settings: Settings, args: argparse.Namespace) -> int:
 
 
 async def cmd_run(settings: Settings, args: argparse.Namespace) -> int:
-    from pmm.bot import Bot
-    from pmm.exchange import LiveExchange, PaperExchange
-    from pmm.journal import Journal
-
     live = args.live
     if live and not settings.runtime.live:
         print("--live needs `live = true` under [runtime] in your config too. Refusing.")
         return 2
     journal_path = settings.runtime.journal_path
-    if live:
-        if geoblock().get("blocked"):
-            print("Polymarket blocks trading from this IP. Refusing to trade.")
-            return 2
-        exchange = await LiveExchange.connect(settings.secrets)
-        if await exchange.client.get_closed_only_mode():
-            print("Account is in closed-only mode. Refusing to trade.")
-            await exchange.close()
-            return 2
-        data = exchange.client
-    else:
-        data = _public_client()
-        exchange = PaperExchange(data, settings.capital.paper_cash)
+    if not live:
         journal_path = str(Path(journal_path).with_name("paper-" + Path(journal_path).name))
-    journal = Journal(journal_path)
-    bot = Bot(settings, exchange, data, journal)
     print(
         f"{'LIVE' if live else 'PAPER'} trading. Journal: {journal_path}. "
         f"Stop with Ctrl+C or by creating a file named {settings.risk.stop_file}."
     )
+    if Path(settings.risk.stop_file).exists():
+        print(f"A file named {settings.risk.stop_file} is here from an earlier stop: delete it to run.")
+        return 2
+    from pmm.runlock import AlreadyRunning, run_lock
+
     try:
-        await bot.run(max_steps=args.steps)
-    except (KeyboardInterrupt, asyncio.CancelledError):
-        pass
+        lock = run_lock(journal_path)
+    except AlreadyRunning as error:
+        print(error)
+        return 2
+    try:
+        return await _run_loop(settings, args, live, journal_path)
     finally:
-        journal.close()
-        await exchange.close()
-    return 1 if bot.halted else 0
+        if lock is not None:
+            lock.close()
+
+
+async def _run_loop(settings: Settings, args: argparse.Namespace, live: bool, journal_path: str) -> int:
+    from pmm.bot import Bot
+    from pmm.exchange import LiveExchange, PaperExchange
+    from pmm.journal import Journal
+
+    crashes = 0
+    with keep_awake(live and settings.runtime.keep_awake) as awake:
+        if awake != "off":
+            print(f"keeping the computer awake while trading ({awake})")
+        while True:
+            if live:
+                if geoblock().get("blocked"):
+                    print("Polymarket blocks trading from this IP. Refusing to trade.")
+                    return 2
+                exchange = await LiveExchange.connect(settings.secrets)
+                if await exchange.client.get_closed_only_mode():
+                    print("Account is in closed-only mode. Refusing to trade.")
+                    await exchange.close()
+                    return 2
+                data = exchange.client
+            else:
+                data = _public_client()
+                exchange = PaperExchange(data, settings.capital.paper_cash)
+            journal = Journal(journal_path)
+            bot = Bot(settings, exchange, data, journal)
+            try:
+                await bot.run(max_steps=args.steps)
+                return 1 if bot.halted else 0
+            except (KeyboardInterrupt, asyncio.CancelledError):
+                return 1 if bot.halted else 0
+            except Exception:
+                # An unattended run used to stay down after a crash. The bot's own exit
+                # cancels its orders (and Polymarket's heartbeat does if even that fails).
+                if not settings.runtime.restart_after_crash:
+                    raise
+                crashes += 1
+                delay = min(RESTART_MAX_SECONDS, RESTART_SECONDS * crashes)
+                logging.getLogger("pmm").exception(
+                    "the bot crashed (%d so far): restarting in %d s", crashes, delay
+                )
+            finally:
+                journal.close()
+                await exchange.close()
+            await asyncio.sleep(delay)
 
 
 async def _with_live(settings: Settings, action) -> int:
@@ -229,6 +328,73 @@ async def cmd_report(settings: Settings, args: argparse.Namespace) -> int:
     print(report.render(report.build(journal), journal))
     journal.close()
     return 0
+
+
+async def cmd_status(settings: Settings, args: argparse.Namespace) -> int:
+    """One screen while the bot runs: alive?, today's money vs the loss limit, the market, rewards."""
+    import time
+    from datetime import UTC, datetime
+
+    from pmm.journal import Journal
+
+    path = args.journal or settings.runtime.journal_path
+    if args.paper and not args.journal:
+        path = str(Path(path).with_name("paper-" + Path(path).name))
+    if not Path(path).exists():
+        print(f"no journal at {path}")
+        return 1
+    j = Journal(path)
+    now = time.time()
+    midnight = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    last = j.rows("SELECT MAX(ts) FROM snapshots")[0][0]
+    if last is None:
+        print("no passes recorded yet")
+        j.close()
+        return 1
+    alive = now - last < 120
+    print(
+        f"last pass {now - last:.0f} s ago: {'running' if alive else 'NOT running (or paused for the day)'}"
+    )
+    first = j.first_equity_since(midnight)
+    latest = j.rows("SELECT equity, cash, inventory FROM equity ORDER BY ts DESC LIMIT 1")
+    if first is not None and latest:
+        start = first + j.flows_since(midnight)
+        equity, cash, held = latest[0]
+        floor = start - float(settings.risk.max_daily_loss_usd)
+        print(
+            f"today: ${start:.2f} -> ${equity:.2f} ({equity - start:+.2f}; "
+            f"cash ${cash:.2f}, shares ${held:.2f}) | the daily loss limit stops it at ${floor:.2f}"
+        )
+    row = j.rows(
+        "SELECT m.question, s.mid, s.bid, s.ask, s.est_daily, s.yes, s.no FROM snapshots s "
+        "JOIN markets m USING (condition_id) ORDER BY s.ts DESC LIMIT 1"
+    )
+    if row:
+        q, mid, bid, ask, est, yes, no = row[0]
+        quotes = f"quotes {bid} / {ask}" if bid is not None and ask is not None else "paused"
+        print(
+            f"market: {q[:70]}\n  mid {mid:.3f}, {quotes}, est. ${est or 0:.2f}/day, "
+            f"holding YES {yes:g} NO {no:g}"
+        )
+    share = j.rows("SELECT polymarket_pct, est_pct FROM reward_shares ORDER BY ts DESC LIMIT 1")
+    if share:
+        print(f"  Polymarket's live reward share {share[0][0]:.2f}% vs the bot's estimate {share[0][1]:.1f}%")
+    checks = j.rows("SELECT detail FROM events WHERE kind = 'scoring' AND ts >= ?", (midnight,))
+    if checks:
+        ok = sum(int(d.split("/")[0]) for (d,) in checks)
+        total = sum(int(d.split("/")[1]) for (d,) in checks)
+        print(f"  orders scoring today: {ok} of {total} checked")
+    fills = j.rows("SELECT COUNT(*), SUM(price * size) FROM fills WHERE ts >= ?", (midnight,))[0]
+    events = dict(j.rows("SELECT kind, COUNT(*) FROM events WHERE ts >= ? GROUP BY kind", (midnight,)))
+    print(
+        f"today: {fills[0]} fills (${fills[1] or 0:.2f}), {events.get('error', 0)} errors, "
+        f"{events.get('halt', 0)} loss-limit halts, {events.get('guard', 0)} guard pulls"
+    )
+    paid = j.rows("SELECT date, SUM(earnings) FROM rewards GROUP BY date ORDER BY date DESC LIMIT 3")
+    if paid:
+        print("rewards paid: " + ", ".join(f"{d} ${v:.2f}" for d, v in paid))
+    j.close()
+    return 0 if alive else 1
 
 
 async def cmd_sim(settings: Settings, args: argparse.Namespace) -> int:
@@ -344,6 +510,7 @@ COMMANDS = {
     "costs": (cmd_costs, "every cost, measured on real trades, and the break-even"),
     "run": (cmd_run, "run the bot (paper unless --live)"),
     "report": (cmd_report, "rewards, fills and markouts per market from the journal"),
+    "status": (cmd_status, "one screen: running?, today vs the loss limit, market, reward share"),
     "sim": (cmd_sim, "replay real prices and trades to compare quote distances"),
     "setup-approvals": (cmd_setup_approvals, "one-time token approvals for trading"),
     "cancel-all": (cmd_cancel_all, "cancel every open order"),
@@ -364,7 +531,7 @@ def main(argv: list[str] | None = None) -> int:
         if name == "run":
             p.add_argument("--live", action="store_true", help="send real orders")
             p.add_argument("--steps", type=int, help="stop after N loops")
-        if name == "report":
+        if name in ("report", "status"):
             p.add_argument("--journal", help="journal file (default from config)")
             p.add_argument("--paper", action="store_true", help="read the paper-trading journal")
         if name == "latency":
@@ -376,6 +543,8 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument("--bands", default="0.2,0.4,0.6,0.8,1.0")
     args = parser.parse_args(argv)
     config = Path(args.config)
+    if not config.exists():
+        print(f"note: no {config} found, using the built-in defaults (copy config.small.toml to config.toml)")
     settings = load_settings(config if config.exists() else None)
     logging.basicConfig(
         level=settings.runtime.log_level,

@@ -176,6 +176,19 @@ def overlay_orders(book: Book, market: MarketInfo, orders: Iterable[Order]) -> B
     return dataclasses.replace(book, bids=add(book.bids, bids, True), asks=add(book.asks, asks, False))
 
 
+def scoring_mid(book: Book, market: MarketInfo, ours: Iterable, fallback: Decimal) -> Decimal:
+    """The size-adjusted midpoint Polymarket scores against, with our own orders in the book.
+
+    Polymarket walks the whole book, ours included, until the minimum size is covered on
+    each side (Polymarket US's CFTC rule filing §6.C spells out the walk). In a thin,
+    lopsided book our orders are those levels: 2026-11-10, others 0.31 / 0.37 (1 share)
+    / 0.94: our 0.33 / 0.71 put the midpoint at 0.52, both quotes 19c from it, so they
+    scored nothing while the others-only midpoint (0.65) said half the pool.
+    """
+    mid = adjusted_mid(overlay_orders(book, market, ours), market.reward_min_size)
+    return fallback if mid is None else mid
+
+
 def competitor_scores(
     book: Book, market: MarketInfo, mid: Decimal, mine: Iterable[Order] = ()
 ) -> tuple[float, float]:

@@ -98,12 +98,20 @@ DEFAULT_EXCLUDES = [
     "quarterly earnings",
     "comp sales",
     "comparable sales",
+    # Markets on someone's "odds" (they settle on PredictionMarketOdds.com hourly values), mindshare
+    # scores and Polymarket itself: 32 odds markets jumped 5c+ 129 times in 3 days, only 5% with
+    # their underlying market; three $200/day ones won r9/r10's ranking and gave r10's only loss.
+    " odds",
+    "mindshare",
+    "polymarket",
 ]
 
 
 @dataclass
 class CapitalSettings:
     paper_cash: Decimal = Decimal(110)  # starting cash for paper trading
+    # Most the bot puts to work (cash + held shares), whatever the wallet holds; 0 = all of it
+    max_cash_usd: Decimal = Decimal(0)
     reserve_fraction: float = 0.2  # cash never locked in orders
     max_markets: int = 4  # four min-size quotes fit ~$88 of deployable cash
     max_total_inventory_usd: Decimal = Decimal(60)
@@ -138,7 +146,7 @@ class QuotingSettings:
 
 @dataclass
 class SelectionSettings:
-    min_expected_daily_reward: float = 0.25  # per market; below this a market is not worth the risk
+    min_expected_daily_reward: float = 0.25  # per market, on the book estimate before discounts
     min_total_daily_reward: float = 1.0  # Polymarket pays a day only if its total reaches $1
     min_hours_to_end: float = 72
     min_mid: float = 0.10
@@ -175,9 +183,13 @@ class SelectionSettings:
     # time, contested ones 0-2%).
     uncontested_quote_share: float = 0.4
     smooth_scans: int = 3  # rank on the median reward estimate of the last N scans (1 = off)
+    rate_stable_scans: int = 3  # value a pool at its lowest rate of the last N scans (1 = off)
     # cap a market's estimate at what it paid while we quoted it in the last N hours (0 = off)
     realized_hours: float = 3.0
     switch_margin: float = 0.3  # a new market must beat a quoted one by this fraction
+    # Markets not quoted yet paid 0.29-0.62 of their pick estimate in the next 30 min (r6-r8): scale
+    # them by this until the bot has measured 3 picks of its own, then by its own median (1 = off)
+    newcomer_factor: float = 0.5
     tight_band_min_prints: int = 25  # trades needed before quoting closer than band_fraction
     tight_band_min_days: float = 5
     snipe_enabled: bool = True
@@ -187,6 +199,12 @@ class SelectionSettings:
     snipe_reselect_minutes: float = 10
     snipe_max_inventory_usd: Decimal = Decimal(10)
     measure_limit: int = 10  # best candidates whose last 7 days of trades are replayed
+    # Skip a market we don't quote yet if its price moved vol_move_limit within this many minutes:
+    # jumps cluster (32% are followed by another within 30 min vs 2.8% at random), and a just-picked
+    # market has no volatility history of ours (r10 picked Newsom 66 s after a 15c move). 0 = off.
+    calm_minutes: float = 30
+    max_daily_rate: float = 0.0  # skip pools paying more than this $/day (0 = off; big new pools jump)
+    max_volume_24h: float = 0.0  # skip markets trading more than this $ in 24 h (0 = off; busy = jumpy)
     unmeasured_cost_per_day: float = 0.25  # charged when a market has no trade history
 
 
@@ -215,6 +233,8 @@ class RiskSettings:
     # runs that stayed, the market was worth staying in at every window measured (+$5.77 over
     # 15 min, +$15.36 over 6 h after 38-58 first fills), the rewards beating the later fills.
     burn_after_fill_hours: float = 0.0
+    # After the daily loss limit: wait for 00:00 UTC and carry on (false = end the process)
+    resume_next_day: bool = True
     stop_file: str = "STOP"
     blackouts: list[Blackout] = field(default_factory=list)
 
@@ -228,6 +248,8 @@ class RuntimeSettings:
     merge_minutes: float = 10
     journal_path: str = "data/journal.sqlite"
     log_level: str = "INFO"
+    restart_after_crash: bool = True  # an unexpected error restarts the bot (30 s, 60 s, ... 5 min later)
+    keep_awake: bool = True  # live: keep the computer from sleeping (Windows, macOS)
 
 
 @dataclass

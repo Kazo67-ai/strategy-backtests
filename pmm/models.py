@@ -77,7 +77,7 @@ class MarketInfo:
     fee_rate: Decimal = ZERO
     rebate_rate: Decimal = ZERO
     holding_rewards: bool = False
-    pool_age_hours: float | None = None  # hours since the market or its reward pool started
+    pool_age_hours: float | None = None  # hours since the market was created (None: unknown)
     event_id: str | None = None  # markets of one event (e.g. date variants) share news and books
     snipe: bool = False  # a new pool we may quote before competition arrives
     band_fraction: float | None = None  # per-market quote distance chosen from its trade tape

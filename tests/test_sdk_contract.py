@@ -22,11 +22,12 @@ SECURE_CALLS = {
     "create": {"private_key", "wallet", "api_key"},
     "place_limit_order": {"asset_id", "price", "size", "side", "post_only"},
     "cancel_orders": {"order_ids"},
-    "cancel_market_orders": {"market"},
+    "cancel_market_orders": {"market", "asset_id"},
     "cancel_all": set(),
     "list_open_orders": set(),
     "get_balance_allowance": {"asset_type", "asset_id"},
     "merge_positions": {"condition_id", "amount"},
+    "redeem_positions": {"condition_id"},
     "send_order_heartbeat": {"heartbeat_id"},
     "get_orders_scoring": {"order_ids"},
     "get_closed_only_mode": set(),
@@ -34,6 +35,8 @@ SECURE_CALLS = {
     "setup_trading_approvals": set(),
     "list_positions": {"status"},
     "list_user_earnings_for_day": {"date"},
+    "list_account_trades": {"after", "maker_address"},
+    "get_reward_percentages": set(),
 }
 PUBLIC_CALLS = {
     "get_order_books": {"asset_ids"},
@@ -105,3 +108,21 @@ def test_exception_types_exist():
     assert issubclass(UserInputError, PolymarketError)
     assert MarketSpec(asset_ids=["1"], custom_feature_enabled=True).asset_ids
     assert RelayerApiKey(key="k", address="0x" + "11" * 20).address
+
+
+def test_sdk_internals_we_lean_on_exist():
+    """Private SDK pieces the live exchange uses (pinned below 0.15): V2 ids, balance refresh."""
+    from polymarket._internal.actions.account import build_update_balance_allowance_request
+    from polymarket._internal.protocol import is_v2_position_id
+    from polymarket._internal.wallet import signature_type_for
+    from polymarket.models.clob.account import ClobTrade, MakerOrder
+    from polymarket.models.clob.rewards import UserEarning
+
+    path, params = build_update_balance_allowance_request(
+        asset_type="CONDITIONAL", asset_id="7" * 77, signature_type=signature_type_for("DEPOSIT_WALLET")
+    )
+    assert path == "/balance-allowance/update" and params["token_id"] == "7" * 77
+    assert is_v2_position_id("111") and not is_v2_position_id("7" * 77)
+    assert {"id", "matched_at", "maker_orders", "status"} <= set(ClobTrade.model_fields)
+    assert {"maker_address", "asset_id", "side", "price", "matched_amount"} <= set(MakerOrder.model_fields)
+    assert "earnings" in UserEarning.model_fields
