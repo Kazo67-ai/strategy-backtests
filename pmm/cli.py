@@ -13,6 +13,8 @@ from pmm.awake import keep_awake
 from pmm.config import Settings, load_settings
 
 GEOBLOCK_URL = "https://polymarket.com/api/geoblock"
+TIME_URL = "https://clob.polymarket.com/time"
+MAX_CLOCK_SKEW_SECONDS = 10
 RESTART_SECONDS = 30  # after a crash: wait 30 s, 60 s, ... up to 5 min before restarting
 RESTART_MAX_SECONDS = 300
 
@@ -21,6 +23,21 @@ def geoblock() -> dict:
     import httpx
 
     return httpx.get(GEOBLOCK_URL, timeout=10).json()
+
+
+def clock_skew() -> float:
+    """Seconds this computer's clock runs ahead of Polymarket's (negative: behind).
+
+    Every signed request carries the computer's time; a clock that is far off gets requests
+    refused with errors that don't say why.
+    """
+    import time
+
+    import httpx
+
+    before = time.time()
+    server = float(httpx.get(TIME_URL, timeout=10).text)
+    return (before + time.time()) / 2 - server
 
 
 def _public_client():
@@ -42,6 +59,14 @@ async def cmd_check(settings: Settings, _: argparse.Namespace) -> int:
     except Exception as error:
         print(f"geoblock check failed: {error}")
         ok = False
+    try:
+        skew = clock_skew()
+        print(f"computer clock vs Polymarket: {skew:+.0f} s")
+        if abs(skew) > MAX_CLOCK_SKEW_SECONDS:
+            print("  -> turn on automatic time sync in your computer's date & time settings")
+            ok = False
+    except Exception as error:
+        print(f"clock check failed: {error}")
     if not settings.secrets.private_key:
         print("PM_PRIVATE_KEY not set: paper trading only (see docs/GUIDE.md, step 3).")
         return 0 if ok else 1
@@ -170,10 +195,6 @@ async def cmd_costs(settings: Settings, args: argparse.Namespace) -> int:
 
 
 async def cmd_run(settings: Settings, args: argparse.Namespace) -> int:
-    from pmm.bot import Bot
-    from pmm.exchange import LiveExchange, PaperExchange
-    from pmm.journal import Journal
-
     live = args.live
     if live and not settings.runtime.live:
         print("--live needs `live = true` under [runtime] in your config too. Refusing.")
@@ -185,6 +206,25 @@ async def cmd_run(settings: Settings, args: argparse.Namespace) -> int:
         f"{'LIVE' if live else 'PAPER'} trading. Journal: {journal_path}. "
         f"Stop with Ctrl+C or by creating a file named {settings.risk.stop_file}."
     )
+    from pmm.runlock import AlreadyRunning, run_lock
+
+    try:
+        lock = run_lock(journal_path)
+    except AlreadyRunning as error:
+        print(error)
+        return 2
+    try:
+        return await _run_loop(settings, args, live, journal_path)
+    finally:
+        if lock is not None:
+            lock.close()
+
+
+async def _run_loop(settings: Settings, args: argparse.Namespace, live: bool, journal_path: str) -> int:
+    from pmm.bot import Bot
+    from pmm.exchange import LiveExchange, PaperExchange
+    from pmm.journal import Journal
+
     crashes = 0
     with keep_awake(live and settings.runtime.keep_awake) as awake:
         if awake != "off":

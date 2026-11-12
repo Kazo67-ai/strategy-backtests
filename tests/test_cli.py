@@ -160,3 +160,29 @@ def test_keep_awake_is_harmless_where_it_does_nothing(monkeypatch):
     with awake.keep_awake() as how:
         assert how == "caffeinate"
     assert started == ["caffeinate", "stopped"]
+
+
+def test_a_second_bot_on_the_same_journal_is_refused(tmp_path, monkeypatch, capsys):
+    from pmm.runlock import run_lock
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "config.toml").write_text('[runtime]\nrefresh_seconds = 0\njournal_path = "data/j.sqlite"\n')
+    first = run_lock("data/paper-j.sqlite")  # a bot already running with this journal
+    try:
+        assert cli.main(["run", "--steps", "1"]) == 2
+        assert "already running" in capsys.readouterr().out
+    finally:
+        first.close()
+    client = FakeClient({YES: book(bids=(("0.49", 30),), asks=(("0.51", 30),))}, [reward_market()])
+    monkeypatch.setattr(cli, "_public_client", lambda: client)
+    assert cli.main(["run", "--steps", "1"]) == 0  # free again once the first one stopped
+
+
+def test_clock_skew_compares_with_polymarket_time(monkeypatch):
+    import time
+    from types import SimpleNamespace
+
+    import httpx
+
+    monkeypatch.setattr(httpx, "get", lambda url, timeout: SimpleNamespace(text=str(int(time.time()) - 60)))
+    assert 59 < cli.clock_skew() < 62

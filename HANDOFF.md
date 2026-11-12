@@ -5,7 +5,7 @@ Read this first. It supersedes `research/BRIEFING.md`. §0 is the status at a gl
 
 ## 0. Status at a glance
 
-- **What exists:** a working Polymarket liquidity-reward market maker (`pmm`), paper and live modes, 213 offline tests,
+- **What exists:** a working Polymarket liquidity-reward market maker (`pmm`), paper and live modes, 215 offline tests,
   lint clean, CI green on Python 3.11 and 3.13. Small-account settings: `config.small.toml` (€40 / $43, one market).
 - **Pre-live review (2026-11-09 evening, §7d):** twelve live-only problems fixed (merge-check crash, missed reward
   payouts, the bot using the whole wallet, same-day restart lifting the loss limit, silent guard-cancel failure,
@@ -1577,6 +1577,19 @@ most in r6). Open: listed pools sum to $113k/day today vs $71.7k for 2026-11-09 
 4. **Exits join the others' best price** when it lies inside the band and inside our quotes (`build_quotes`).
 Optional, off by default, on test: `selection.max_daily_rate` and `selection.max_volume_24h`.
 
+## 7k. Failure check before going live, 2026-11-12 (user: "check if everything is considered that can cause failure")
+
+- Added: one bot per journal (`pmm/runlock.py`, an OS lock on `<journal>.lock`, freed on any exit): two bots on one
+  account cancel each other's orders at start and fight over the heartbeat. `pmm check` compares the computer's
+  clock with `clob.polymarket.com/time` (signed requests carry it; > 10 s off fails the check). Tests for both.
+- Already covered (checked in code): neg-risk markets (the SDK picks the exchange and approves the neg-risk
+  exchange and adapters); internet or computer sleep (Polymarket cancels all orders 10 s after the last heartbeat);
+  repeated errors (cancel all, wait 60 s); crash (restart loop); missing approvals (logged with the fix); closed-only
+  account and blocked IP (refuses to start); failed balance reads (valued from the last good read).
+- Not covered, left to the user: the bot doesn't redeem settled markets (claim on polymarket.com); a settled
+  market's shares stay valued at the last price until claimed, so a loss there isn't seen by the loss limit (at most
+  `max_inventory_usd` = $10 per market, and the strict rules keep to markets 30+ days from their end).
+
 ## 8. File map
 
 - `README.md`: overview and commands. `docs/GUIDE.md`: setup, economics, risks, taxes. `docs/STRATEGY.md`: playbook,
@@ -1585,7 +1598,8 @@ Optional, off by default, on test: `selection.max_daily_rate` and `selection.max
 - `pmm/`: `bot.py` (loop, selection, quoting pass, risk, marks, realized pay), `selector.py` (scan, filters,
   evaluate, choose), `quoting.py` (quotes, pause exits, reconcile), `rewards.py` (scoring formula, adjusted and
   touch midpoints, share), `risk.py`, `exchange.py` (Live/Paper exchanges), `fills.py`, `journal.py`, `report.py`,
-  `sim.py` (trade-tape replay), `costs.py` (cost model behind `pmm costs`), `latency.py`, `cli.py`, `config.py`.
+  `sim.py` (trade-tape replay), `costs.py` (cost model behind `pmm costs`), `latency.py`, `cli.py`, `config.py`,
+  `awake.py` (keep the computer awake), `runlock.py` (one bot per journal).
 - `research/`: `BEST_MARKETS.md`, `MAKER_PLAYBOOK.md`, `OPTIMIZATIONS.md`, `BRIEFING.md` (superseded) and scripts:
   `watch.py` (side scanner), `pause_replay.py`, `stop_study.py`, `burn_study.py`, `category_study.py`,
   `keyword_whatif.py`, `hour_study.py`, `real_share_check.py` (public payouts, negative result),

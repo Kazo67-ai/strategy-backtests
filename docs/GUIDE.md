@@ -173,9 +173,12 @@ live will not be better.
    it, so it neither stops the bot nor hides a loss; a deposit made while a fill is
    settling can still be missed, so prefer depositing before you start.
 2. `python -m pmm check` must print `ready` and no `FAILED` line: it also runs every
-   account read the bot makes (open orders, positions, fills, rewards).
+   account read the bot makes (open orders, positions, fills, rewards), and checks that
+   your computer's clock matches Polymarket's (turn on automatic time sync if not).
 3. `python -m pmm run --live`. It keeps the computer awake (Windows, macOS) and restarts
-   itself after an unexpected error. `python -m pmm status` in a second window shows at a
+   itself after an unexpected error. Run only one bot per account: a second one with the
+   same journal refuses to start. If a market settles while the bot holds shares in it,
+   claim the payout on polymarket.com (the bot doesn't redeem). `python -m pmm status` in a second window shows at a
    glance whether it runs, today's money against the loss limit, the market and the
    reward share.
 4. Watch the log for the first hour. Check on polymarket.com that the orders look
