@@ -44,7 +44,14 @@ from pmm.rewards import (
     touch_mid,
 )
 from pmm.risk import RiskManager
-from pmm.selector import RewardSmoother, no_price, scan, tagged_condition_ids
+from pmm.selector import (
+    RateHistory,
+    RewardSmoother,
+    no_price,
+    reward_terms,
+    scan,
+    tagged_condition_ids,
+)
 
 log = logging.getLogger(__name__)
 HEARTBEAT_SECONDS = 4.0
@@ -56,6 +63,8 @@ REWARDS_DAYS_BACK = 2  # today (so far) plus this many earlier UTC days, refresh
 MAX_CONSECUTIVE_ERRORS = 5
 REDEEM_RETRY_SECONDS = 3600.0  # after a failed (or just sent) redemption, wait this long
 TAG_CACHE_SECONDS = 3600.0
+TERMS_CHECK_SECONDS = 60.0  # how often the reward terms of quoted markets are re-read
+TERMS_CUT_RESCAN = 0.2  # a pool cut by this fraction or more: choose markets again at once
 STRIKE_MEMORY_SECONDS = 86400.0  # a stuck strike older than this is forgiven
 
 
@@ -123,6 +132,7 @@ class Bot:
         self._last_merge = clock()
         self._last_scoring = clock()
         self._last_rewards = float("-inf")
+        self._last_terms = clock()
         self._held_value = ZERO  # value of held shares at the last pass, for the cash cap
         self._errors = 0
         self._scan_task: asyncio.Task | None = None  # a rescan running beside the quote loop
@@ -141,6 +151,7 @@ class Bot:
         # the bot's latest pool-share estimate per market: (capped planning share, uncapped rule)
         self._shares: dict[str, tuple[float, float]] = {}
         self.smoother = RewardSmoother(settings.selection.smooth_scans)
+        self.rate_history = RateHistory(settings.selection.rate_stable_scans)
         self._pause_log: dict[str, deque[tuple[float, bool]]] = {}  # per pass: (ts, paused)
         # per pass while quoting both sides: (ts, live reward estimate $/day), for rescans
         self._live_est: dict[str, deque[tuple[float, float]]] = {}
@@ -310,6 +321,7 @@ class Bot:
                 ),
                 self.now(),
                 smoother=self.smoother,
+                rates=self.rate_history,
                 incumbents=incumbents - stuck,
                 exclude=stuck,
                 exclude_events=frozenset(self._stuck_events),
@@ -1184,6 +1196,45 @@ class Bot:
 
     # --- main ----------------------------------------------------------------------
 
+    async def refresh_reward_terms(self) -> None:
+        """Re-read the pool, minimum size and band of the markets we quote, once a minute.
+
+        Polymarket changes them within minutes and the market scan reads them every 10: on
+        2026-11-12 some 630 listed rates changed every 4 minutes, and r13 counted a pool at
+        $20/day for the 8 minutes after it was cut to $2 with its minimum size raised from 20
+        to 50 shares (our quotes no longer scored at all). Worse terms: choose again now.
+        """
+        now_ts = self.clock()
+        if now_ts - self._last_terms < TERMS_CHECK_SECONDS:
+            return
+        self._last_terms = now_ts
+        for cid, market in list(self.markets.items()):
+            try:
+                terms = await reward_terms(self.data, market, self.now())
+            except Exception as error:
+                log.debug("reward terms of %s unavailable: %s", market.question[:50], error)
+                continue
+            before = (market.daily_rate, market.reward_min_size, market.reward_max_spread)
+            if terms is None or terms == before or self.markets.get(cid) is not market:
+                continue
+            rate, min_size, band = terms
+            changed = dataclasses.replace(
+                market, daily_rate=rate, reward_min_size=min_size, reward_max_spread=band
+            )
+            self.markets[cid] = changed
+            register = getattr(self.ex, "register", None)
+            if register is not None:
+                register(changed)
+            detail = (
+                f"${before[0]:.0f}/day, min {before[1]:.0f}, band {before[2]} -> "
+                f"${rate:.0f}/day, min {min_size:.0f}, band {band}"
+            )
+            self.journal.event("terms", cid, detail)
+            log.info("reward terms of %s changed: %s", market.question[:60], detail)
+            cut = rate < before[0] * Decimal(str(1 - TERMS_CUT_RESCAN))
+            if cut or min_size > before[1] or band < before[2]:
+                self._last_select = float("-inf")  # the next loop pass starts a rescan
+
     async def _rescan(self) -> None:
         """A rescan beside the quote loop: it takes ~45 s (mostly the trade replay), during
         which the loop used to stop requoting and selling."""
@@ -1225,6 +1276,7 @@ class Bot:
                 if self.risk.stop_requested():
                     log.info("STOP file found, shutting down")
                     break
+                await self.refresh_reward_terms()
                 sel = self.s.selection
                 every = (
                     min(sel.reselect_minutes, sel.snipe_reselect_minutes)

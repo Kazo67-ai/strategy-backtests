@@ -293,6 +293,48 @@ def test_a_market_whose_balance_lookup_fails_is_skipped(setup):
     assert len(run(exchange.open_orders())) == 2
 
 
+def test_a_cut_reward_pool_is_noticed_within_a_minute(setup):
+    """r13: a pool went from $27 to $2/day with its minimum size raised from 20 to 50; the bot
+    read it at the next scan, up to 10 minutes later, and counted the old rate until then."""
+    from tests.fakes import reward_market
+
+    bot, client, exchange, journal, clock = setup
+    bot.set_markets([market(market_id="42")])
+    bot._last_select = clock.t
+    client.reward_markets = [reward_market(rate=2, min_size=50)]
+    run(bot.refresh_reward_terms())
+    assert bot.markets[CID].daily_rate == D(10)  # checked a moment ago: not yet
+    clock.t += 61
+    run(bot.refresh_reward_terms())
+    assert (bot.markets[CID].daily_rate, bot.markets[CID].reward_min_size) == (D(2), D(50))
+    assert journal.rows("SELECT detail FROM events WHERE kind = 'terms'") == [
+        ("$10/day, min 20, band 0.04 -> $2/day, min 50, band 0.04",)
+    ]
+    assert bot._last_select == float("-inf")  # choose markets again now
+    run(bot.step())
+    est, rule = journal.rows("SELECT est_daily, formula_daily FROM snapshots")[-1]
+    assert est <= rule <= 2  # the estimate is counted at the new rate
+
+
+def test_better_or_unreadable_reward_terms_do_not_force_a_rescan(setup):
+    from tests.fakes import reward_market
+
+    bot, client, exchange, journal, clock = setup
+    bot.set_markets([market(market_id="42")])
+    bot._last_select = clock.t
+    client.reward_markets = [reward_market(rate=12)]
+    clock.t += 61
+    run(bot.refresh_reward_terms())
+    assert bot.markets[CID].daily_rate == D(12)  # a raise is counted...
+    assert bot._last_select == clock.t - 61  # ...but nothing has to change now
+    client.reward_markets = []  # not listed in this answer: unknown, the next scan decides
+    client.list_reward_markets = lambda **kwargs: (_ for _ in ()).throw(RuntimeError("offline"))
+    clock.t += 61
+    run(bot.refresh_reward_terms())
+    assert bot.markets[CID].daily_rate == D(12)
+    assert journal.rows("SELECT COUNT(*) FROM events WHERE kind = 'terms'")[0][0] == 1
+
+
 def test_snipe_markets_hold_less_inventory(setup):
     from dataclasses import replace
 

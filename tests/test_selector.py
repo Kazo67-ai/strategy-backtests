@@ -225,6 +225,67 @@ def test_smoother_uses_the_median_of_recent_scans():
     assert estimates == [2.0, 8.5, 2.2]  # the one-scan spike never ranks at 15
 
 
+def test_a_cut_pool_counts_at_once_despite_the_smoothing():
+    from pmm.selector import RewardSmoother
+
+    sm = RewardSmoother(3)
+    for _ in range(2):  # two scans at $27/day with a 20% share
+        sm.apply([Candidate(market(daily_rate=D(27)), mid=D("0.5"), expected_daily=5.4)])
+    cut = Candidate(market(daily_rate=D(2)), mid=D("0.5"), expected_daily=0.4)  # r13: $27 -> $2
+    sm.apply([cut])
+    assert cut.expected_daily == pytest.approx(0.4)  # not the 5.4 of the two older scans
+
+
+def test_a_raised_pool_counts_only_once_the_raise_has_lasted():
+    """r13 followed raises of $2 -> $20-27/day through three markets; each was cut within
+    3 to 20 minutes. A pool is valued at its lowest rate of the last three scans."""
+    from pmm.selector import RateHistory
+
+    client = FakeClient({YES: book(bids=(("0.49", 30),), asks=(("0.51", 30),))}, [reward_market(rate=1)])
+    rates = RateHistory(3)
+
+    def picked(rate):
+        client.reward_markets = [reward_market(rate=rate)]
+        chosen, evaluated = asyncio.run(scan(client, Settings(), D(110), rates=rates))
+        return chosen, evaluated[0]
+
+    chosen, seen = picked(1)
+    assert not chosen and any("/day < $" in r for r in seen.reasons)
+    for _ in range(2):  # raised to $27/day: still valued at the $1 of the earlier scans...
+        chosen, seen = picked(27)
+        assert not chosen and any("/day < $" in r for r in seen.reasons)
+        assert seen.market.daily_rate == D(27)  # ...while the market carries today's rate
+    chosen, seen = picked(27)  # the third scan in a row at $27
+    assert [c.market.daily_rate for c in chosen] == [D(27)]
+    chosen, seen = picked(5)  # a cut counts at once
+    assert seen.expected_daily <= 5
+
+
+def test_the_first_scan_and_unlisted_pools():
+    from pmm.selector import RateHistory
+
+    rates = RateHistory(3)
+    assert rates.floor("a", D(20)) == D(20)  # nothing seen yet: the rate as listed
+    rates.note({"a": D(20)})
+    assert rates.floor("a", D(25)) == D(20)
+    assert rates.floor("b", D(25)) == D(0)  # not listed a scan ago: it paid nothing then
+    rates.note({"a": D(25), "b": D(25)})
+    rates.note({"a": D(25), "b": D(25)})
+    assert rates.floor("b", D(25)) == D(25)  # listed at this rate for three scans
+    assert RateHistory(1).floor("a", D(7)) == D(7)  # 1 = off
+
+
+def test_reward_terms_reads_one_market_from_the_listing():
+    from pmm.selector import reward_terms
+
+    client = FakeClient({}, [reward_market(condition_id="0xother"), reward_market(rate=2, min_size=50)])
+    quoted = market(market_id="42")
+    assert asyncio.run(reward_terms(client, quoted, NOW)) == (D(2), D(50), D("0.04"))
+    client.reward_markets = []
+    assert asyncio.run(reward_terms(client, quoted, NOW)) is None  # not listed: unknown
+    assert asyncio.run(reward_terms(client, market(), NOW)) is None  # no market id to ask with
+
+
 def test_incumbents_need_a_clearly_better_challenger():
     s = Settings()
     s.capital.max_markets = 1

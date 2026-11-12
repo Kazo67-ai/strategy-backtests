@@ -113,6 +113,23 @@ def market_from_reward(reward_market: Any, now: datetime) -> MarketInfo | None:
     )
 
 
+async def reward_terms(
+    client: Any, market: MarketInfo, now: datetime
+) -> tuple[Decimal, Decimal, Decimal] | None:
+    """One market's reward terms right now: ($/day, minimum size, band). None: not listed."""
+    if market.market_id is None:
+        return None
+    listing = client.list_reward_markets(market_id=int(market.market_id), page_size=100)
+    async for reward_market in listing.iter_items():
+        if str(reward_market.condition_id) == market.condition_id:
+            return (
+                _active_rate(reward_market.rewards_config, now),
+                Decimal(reward_market.rewards_min_size),
+                max_spread_to_price(reward_market.rewards_max_spread),
+            )
+    return None
+
+
 def market_from_gamma(market: Any) -> MarketInfo | None:
     """Build a MarketInfo from an SDK gamma ``Market`` (used for positions we hold)."""
     yes, no = market.outcomes.yes, market.outcomes.no
@@ -371,8 +388,13 @@ def apply_quote_share(candidates: list[Candidate], settings: Settings, quote_sha
 
 
 class RewardSmoother:
-    """Median of each market's last few reward estimates: one-scan spikes (up to x7 on
-    real books) should not make the bot switch markets."""
+    """Median of each market's last few share estimates: one-scan spikes (up to x7 on
+    real books) should not make the bot switch markets.
+
+    The share of the pool is smoothed, not the dollars: Polymarket changes a pool's rate
+    within minutes (r13: $27 to $2/day between two scans), and a cut must count at once
+    instead of being outvoted by two estimates made at the old rate.
+    """
 
     def __init__(self, scans: int) -> None:
         self.scans = max(1, scans)
@@ -382,9 +404,30 @@ class RewardSmoother:
         for c in candidates:
             if c.mid is None:
                 continue
+            rate = float(c.market.daily_rate)
             past = self._history.setdefault(c.market.condition_id, deque(maxlen=self.scans))
-            past.append(c.expected_daily)
-            c.expected_daily = statistics.median(past)
+            past.append(c.expected_daily / rate if rate > 0 else 0.0)
+            c.expected_daily = statistics.median(past) * rate
+
+
+class RateHistory:
+    """Every listed pool's rate at the last few scans: a rate counts once it has lasted.
+
+    Polymarket raises a pool for minutes at a time and cuts it again (2026-11-12: about 630
+    listed rates changed every 4 minutes). r13 followed such raises through three markets in
+    40 minutes: each was picked at $20-27/day and cut to $2 within 3 to 20 minutes, twice
+    with the minimum size raised past our quote. A market is therefore valued at its lowest
+    rate of the last ``scans`` scans, and one missing from one of them paid nothing then.
+    """
+
+    def __init__(self, scans: int) -> None:
+        self._past: deque[dict[str, Decimal]] = deque(maxlen=max(1, scans) - 1)
+
+    def floor(self, condition_id: str, rate: Decimal) -> Decimal:
+        return min([rate, *(seen.get(condition_id, Decimal(0)) for seen in self._past)])
+
+    def note(self, rates: dict[str, Decimal]) -> None:
+        self._past.append(rates)
 
 
 async def scan(
@@ -393,6 +436,7 @@ async def scan(
     cash: Decimal,
     now: datetime | None = None,
     smoother: RewardSmoother | None = None,
+    rates: RateHistory | None = None,
     incumbents: frozenset[str] = frozenset(),
     exclude: frozenset[str] = frozenset(),
     exclude_events: frozenset[str] = frozenset(),
@@ -411,6 +455,7 @@ async def scan(
         order_by="rate_per_day", sort_direction="DESC", page_size=min(500, sel.scan_limit)
     )
     known: set[str] = set()
+    listed: dict[str, Decimal] = {}  # every listed pool's rate right now
 
     async def collect(listing: Any, limit: int) -> None:
         seen = 0
@@ -425,6 +470,10 @@ async def scan(
             market = market_from_reward(reward_market, now)
             if market is None:
                 continue
+            listed[market.condition_id] = market.daily_rate
+            if rates is not None:  # valued at the rate that has lasted; put back before returning
+                lasting = rates.floor(market.condition_id, market.daily_rate)
+                market = dataclasses.replace(market, daily_rate=lasting)
             age = market.pool_age_hours
             if sel.snipe_enabled and age is not None and age <= sel.snipe_max_age_hours:
                 market = dataclasses.replace(market, snipe=True)
@@ -447,6 +496,8 @@ async def scan(
                 order_by=order_by, sort_direction="DESC", page_size=min(500, sel.snipe_scan)
             )
             await collect(newest, sel.snipe_scan)
+    if rates is not None:
+        rates.note(listed)
 
     # A two-sided quote locks about $1 per share, so cheap-to-quote, well-paid pools first.
     passing = [m for m, reasons in pre if not reasons]
@@ -522,6 +573,9 @@ async def scan(
         if c.mid is not None and cid not in (realized or {}) and cid not in sel.pinned_condition_ids:
             c.expected_daily *= newcomer_factor
     chosen = choose([c for c in evaluated if c.mid is not None], settings, deployable, incumbents)
+    for c in evaluated:  # the bot counts what a pool pays now, whatever it was valued at
+        if listed[c.market.condition_id] != c.market.daily_rate:
+            c.market = dataclasses.replace(c.market, daily_rate=listed[c.market.condition_id])
     return [await enrich(client, c) for c in chosen], evaluated
 
 
