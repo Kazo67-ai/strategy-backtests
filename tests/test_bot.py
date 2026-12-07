@@ -715,3 +715,116 @@ def test_a_thin_book_flicker_does_not_mark_held_shares_down(setup):
     run(bot.step())
     held = journal.rows("SELECT inventory FROM equity ORDER BY ts DESC LIMIT 1")[0][0]
     assert held == pytest.approx(6.0)
+
+
+def test_scoring_check_journals_each_order_and_polymarkets_share(setup):
+    from pmm.report import build, render
+
+    bot, client, exchange, journal, clock = setup
+    run(bot.step())
+    ids = [o.id for o in bot.resting[CID]]
+
+    async def scoring(order_ids):
+        return {i: i == ids[0] for i in order_ids}  # one scores, one doesn't
+
+    async def percentages():
+        return {CID: 3.5}
+
+    exchange.scoring = scoring
+    exchange.reward_percentages = percentages
+    run(bot.check_scoring())
+    rows = journal.rows("SELECT side, band_position, scoring FROM scoring ORDER BY scoring")
+    assert [ok for _, _, ok in rows] == [0, 1]
+    assert all(pos == pytest.approx(0.5) for _, pos, _ in rows)  # band_fraction 0.5 in this fixture
+    theirs, ours = journal.rows("SELECT polymarket, estimate FROM shares")[0]
+    assert theirs == 3.5 and ours == pytest.approx(bot._est_share[CID])
+    text = render(build(journal), journal)
+    assert "orders scoring 1/2 checks" in text and "Polymarket's share 3.5" in text
+    assert "Do our orders score?" in text
+
+
+def test_rewards_are_asked_for_hourly_until_polymarket_has_paid(setup):
+    from datetime import UTC, datetime
+
+    bot, client, exchange, journal, clock = setup
+    bot.now = lambda: datetime.fromtimestamp(clock.t, UTC)
+    today = bot.now().date().isoformat()
+    paid = {}
+    asked = []
+
+    async def earnings(day):
+        asked.append(day)
+        return paid.get(day, {})
+
+    exchange.earnings = earnings
+    run(bot.record_rewards())  # nothing paid yet: nothing stored, but no giving up
+    assert journal.rows("SELECT COUNT(*) FROM rewards")[0][0] == 0
+    clock.t += 1800
+    run(bot.record_rewards())  # within the hour: not asked again
+    assert len(asked) == 3
+    yesterday = asked[1]
+    paid[yesterday] = {CID: D("1.25")}
+    paid[today] = {CID: D("0.10")}
+    clock.t += 1801
+    run(bot.record_rewards())
+    paid[today] = {CID: D("0.30")}  # today's accrual grows
+    clock.t += 3601
+    run(bot.record_rewards())
+    stored = dict(journal.rows("SELECT date, earnings FROM rewards"))
+    assert stored == {yesterday: 1.25, today: 0.30}
+
+
+def test_a_halt_waits_for_the_next_utc_day_then_quotes_again(setup, monkeypatch):
+    from datetime import UTC, datetime
+
+    import pmm.bot as botmod
+
+    bot, client, exchange, journal, clock = setup
+    bot.now = lambda: datetime.fromtimestamp(clock.t, UTC)
+    bot.s.risk.max_daily_loss_usd = D(5)
+    bot.s.risk.loss_check_passes = 1
+    bot.s.runtime.websocket_guard = False
+
+    async def no_rescan():
+        bot._last_select = clock.t
+
+    async def fake_sleep(seconds):
+        clock.t += seconds
+
+    bot.select_markets = no_rescan
+    monkeypatch.setattr(botmod.asyncio, "sleep", fake_sleep)
+    run(bot.step())  # the UTC day starts at $110
+    exchange._cash -= D(10)
+    halt_day = bot.now().date()
+    run(bot.run(max_steps=2))  # pass 1 halts; the bot waits for 00:00 UTC, then pass 2 quotes
+    kinds = [k for (k,) in journal.rows("SELECT kind FROM events ORDER BY ts")]
+    assert kinds.index("halt") < kinds.index("resume")
+    assert bot.now().date() > halt_day and not bot.halted
+    last_ts, bid = journal.rows("SELECT ts, bid FROM snapshots ORDER BY ts DESC LIMIT 1")[0]
+    assert (
+        datetime.fromtimestamp(last_ts, UTC).date() > halt_day and bid is not None
+    )  # quoting on the new day
+
+
+def test_without_resume_next_day_a_halt_ends_the_run(setup, monkeypatch):
+    import pmm.bot as botmod
+
+    bot, client, exchange, journal, clock = setup
+    bot.s.risk.max_daily_loss_usd = D(5)
+    bot.s.risk.loss_check_passes = 1
+    bot.s.risk.resume_next_day = False
+    bot.s.runtime.websocket_guard = False
+
+    async def no_rescan():
+        bot._last_select = clock.t
+
+    async def fake_sleep(seconds):
+        clock.t += seconds
+
+    bot.select_markets = no_rescan
+    monkeypatch.setattr(botmod.asyncio, "sleep", fake_sleep)
+    run(bot.step())
+    exchange._cash -= D(10)
+    run(bot.run(max_steps=5))
+    assert bot.halted
+    assert "resume" not in [k for (k,) in journal.rows("SELECT kind FROM events")]

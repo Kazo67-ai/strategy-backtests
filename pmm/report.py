@@ -27,6 +27,11 @@ class MarketReport:
     capture: float = 0.0  # $ edge at fill time vs the mid
     markouts: dict[str, float] = field(default_factory=dict)  # $ by horizon
     unmarked: int = 0  # fills too recent for the longest horizon
+    scoring_checks: int = 0  # live: orders Polymarket was asked about
+    scoring_ok: int = 0  # ...and how many of them scored
+    share_checks: int = 0  # live: Polymarket's reward percentage vs our estimate
+    polymarket_share: float = 0.0  # mean of Polymarket's number (as returned)
+    our_share: float = 0.0  # mean of our estimated share, 0-1
 
     @property
     def trading_pnl(self) -> float:
@@ -64,6 +69,17 @@ def build(journal: Journal) -> list[MarketReport]:
 
     for cid, total in journal.rows("SELECT condition_id, SUM(earnings) FROM rewards GROUP BY condition_id"):
         reports.setdefault(cid, MarketReport(cid, cid)).paid_rewards = total or 0.0
+
+    for cid, checks, ok in journal.rows(
+        "SELECT condition_id, COUNT(*), SUM(scoring) FROM scoring GROUP BY condition_id"
+    ):
+        r = reports.setdefault(cid, MarketReport(cid, cid))
+        r.scoring_checks, r.scoring_ok = checks, ok or 0
+    for cid, checks, theirs, ours in journal.rows(
+        "SELECT condition_id, COUNT(*), AVG(polymarket), AVG(estimate) FROM shares GROUP BY condition_id"
+    ):
+        r = reports.setdefault(cid, MarketReport(cid, cid))
+        r.share_checks, r.polymarket_share, r.our_share = checks, theirs or 0.0, ours or 0.0
 
     last_ts = journal.rows("SELECT MAX(ts) FROM snapshots")[0][0] or 0.0
     for ts, cid, outcome, side, price, size, mid in journal.rows(
@@ -113,7 +129,42 @@ def render(reports: list[MarketReport], journal: Journal) -> str:
             f"  fills {r.fills} (${r.volume:.2f}) | capture {r.capture:+.2f} | markouts {marks or '-'}"
             + (f" | {r.unmarked} fills too recent" if r.unmarked else "")
         )
+        if r.scoring_checks or r.share_checks:
+            lines.append(
+                f"  live: orders scoring {r.scoring_ok}/{r.scoring_checks} checks"
+                + (
+                    f" | Polymarket's share {r.polymarket_share:g} (its own number) vs our estimate "
+                    f"{100 * r.our_share:.1f}% over {r.share_checks} checks"
+                    if r.share_checks
+                    else ""
+                )
+            )
         lines.append(f"  -> {r.advice()}")
+    lines.extend(_live_summary(journal))
     if not reports:
         lines.append("Journal is empty. Run the bot first (paper mode is fine).")
     return "\n".join(lines)
+
+
+BAND_BUCKETS = ((0.0, 0.5), (0.5, 0.75), (0.75, 0.9), (0.9, 9.9))
+
+
+def _live_summary(journal: Journal) -> list[str]:
+    """Live only: do orders score by where they sit in the band, and what was paid per day."""
+    lines = []
+    rows = journal.rows("SELECT band_position, scoring FROM scoring WHERE band_position IS NOT NULL")
+    if rows:
+        lines += [
+            "",
+            "Do our orders score? (Polymarket's answer, by position in the reward band: 0 = mid, 1 = edge)",
+        ]
+        for lo, hi in BAND_BUCKETS:
+            hits = [ok for pos, ok in rows if lo <= pos < hi]
+            if hits:
+                label = f"{lo:.2f}-{hi:.2f}" if hi < 9 else f"{lo:.2f}+"
+                lines.append(f"  {label:>9}: {sum(hits)}/{len(hits)} scoring ({sum(hits) / len(hits):.0%})")
+    paid = journal.rows("SELECT date, SUM(earnings), COUNT(*) FROM rewards GROUP BY date ORDER BY date")
+    if paid:
+        lines += ["", "Rewards Polymarket paid (today: accrued so far)"]
+        lines += [f"  {day}: ${total:.2f} across {n} market(s)" for day, total, n in paid]
+    return lines
