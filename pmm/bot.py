@@ -47,6 +47,8 @@ from pmm.selector import RewardSmoother, no_price, scan, tagged_condition_ids
 log = logging.getLogger(__name__)
 HEARTBEAT_SECONDS = 4.0
 SCORING_CHECK_SECONDS = 300.0
+REWARDS_CHECK_SECONDS = 3600.0  # payouts are asked for hourly, for the last three UTC days
+HALT_POLL_SECONDS = 60.0  # how often a halted bot looks at the clock (and the STOP file)
 MAX_CONSECUTIVE_ERRORS = 5
 TAG_CACHE_SECONDS = 3600.0
 STRIKE_MEMORY_SECONDS = 86400.0  # a stuck strike older than this is forgiven
@@ -112,7 +114,9 @@ class Bot:
         self._last_select = float("-inf")
         self._last_merge = clock()
         self._last_scoring = clock()
-        self._rewards_day: str | None = None
+        self._last_rewards = float("-inf")
+        self._rewards_logged: set[str] = set()  # days whose payout was already logged
+        self._est_share: dict[str, float] = {}  # condition id -> our latest estimated share
         self._errors = 0
         self.smoother = RewardSmoother(settings.selection.smooth_scans)
         self._pause_log: dict[str, deque[tuple[float, bool]]] = {}  # per pass: (ts, paused)
@@ -693,6 +697,7 @@ class Bot:
             for o in resting
             if (o.side == "BUY") != (o.asset_id == market.yes_asset)
         ]
+        self._est_share[market.condition_id] = share
         if bids and asks:  # two-sided: what quoting this market really earns right now
             live = self._live_est.setdefault(market.condition_id, deque(maxlen=LIVE_EST_SAMPLES))
             live.append((ts, share * float(market.daily_rate)))
@@ -742,34 +747,122 @@ class Bot:
                 self.last_inventory[cid] = Inventory(previous.yes - merged, previous.no - merged)
 
     async def check_scoring(self) -> None:
-        """Ask Polymarket whether our orders really score; flags model mismatches."""
-        self._last_scoring = self.clock()
-        ids = [o.id for orders in self.resting.values() for o in orders]
+        """Ask Polymarket whether each resting order scores, and what share it gives us.
+
+        The paper tests could only estimate rewards (2026-11-09: the published formula and
+        the books said $15-60/day per market, real makers' payouts about $0.16). These two
+        answers are the live measurement: every order is journaled with its side, price and
+        position in the band (0 = mid, 1 = band edge; edge quotes are the prime suspect for
+        not scoring), and every quoted market with Polymarket's percentage next to our
+        estimated share. ``pmm report`` summarises both.
+        """
+        ts = self._last_scoring = self.clock()
+        by_id = {o.id: (cid, o) for cid, orders in self.resting.items() for o in orders}
         try:
-            scoring = await self.ex.scoring(ids)
+            scoring = await self.ex.scoring(list(by_id))
         except Exception as error:
-            log.debug("scoring check failed: %s", error)
+            log.warning("scoring check failed: %s", error)
+            scoring = {}
+        missing: dict[str, int] = {}
+        for order_id, ok in scoring.items():
+            if order_id not in by_id:
+                continue
+            cid, order = by_id[order_id]
+            self.journal.scoring_check(
+                ts, cid, order.side, float(order.price), self._band_position(cid, order), bool(ok)
+            )
+            if not ok:
+                missing[cid] = missing.get(cid, 0) + 1
+        for cid, count in missing.items():
+            log.warning("%d order(s) NOT scoring rewards in %s", count, self._name(cid))
+        if scoring and not missing:
+            log.info("all %d resting orders score rewards", len(scoring))
+
+        shares = getattr(self.ex, "reward_percentages", None)
+        if shares is None:
             return
-        missing = [order_id for order_id, ok in scoring.items() if not ok]
-        if missing:
-            log.warning("%d of %d resting orders are not scoring rewards", len(missing), len(scoring))
-            self.journal.event("not_scoring", None, ",".join(missing))
+        try:
+            theirs = await shares()
+        except Exception as error:
+            log.warning("reward share lookup failed: %s", error)
+            return
+        for cid in {cid for cid, orders in self.resting.items() if orders}:
+            ours = self._est_share.get(cid)
+            polymarket = float(theirs.get(cid, 0.0))
+            self.journal.share(ts, cid, polymarket, ours)
+            log.info(
+                "reward share in %s: Polymarket says %s, our estimate %s",
+                self._name(cid),
+                f"{polymarket:g}",
+                f"{100 * ours:.1f}%" if ours is not None else "-",
+            )
+
+    def _band_position(self, cid: str, order: Order) -> float | None:
+        """Where an order sits in the reward band: 0 at our mid, 1 at the band edge."""
+        market = self.markets.get(cid) or self.exiting.get(cid) or self._known.get(cid)
+        mid = self.last_mid.get(cid)
+        if market is None or mid is None or market.reward_max_spread <= 0:
+            return None
+        is_yes = order.asset_id == market.yes_asset
+        yes_price = order.price if is_yes else ONE - order.price
+        return float(abs(mid - yes_price) / market.reward_max_spread)
+
+    def _name(self, cid: str) -> str:
+        market = self.markets.get(cid) or self.exiting.get(cid) or self._known.get(cid)
+        return market.question[:60] if market is not None else cid[:12]
 
     async def record_rewards(self) -> None:
-        """Once per UTC day, store yesterday's paid rewards per market (live only)."""
-        today = self.now().astimezone(UTC).date()
-        if self._rewards_day == today.isoformat():
+        """Every hour (live only), store the rewards Polymarket paid per market, last 3 UTC days.
+
+        Today's figure is whatever has accrued so far and is overwritten as it grows. Asking
+        only once, right after midnight, could come back empty before Polymarket pays and
+        lose the day; the payout per market is the number the live test exists to measure.
+        """
+        if self.clock() - self._last_rewards < REWARDS_CHECK_SECONDS:
             return
-        self._rewards_day = today.isoformat()
+        self._last_rewards = self.clock()
         earnings = getattr(self.ex, "earnings", None)
         if earnings is None:
             return
-        day = (today - timedelta(days=1)).isoformat()
-        try:
-            for condition_id, amount in (await earnings(day)).items():
+        today = self.now().astimezone(UTC).date()
+        for back in (0, 1, 2):
+            day = (today - timedelta(days=back)).isoformat()
+            try:
+                paid = await earnings(day)
+            except Exception as error:
+                log.debug("reward lookup for %s failed: %s", day, error)
+                continue
+            for condition_id, amount in paid.items():
                 self.journal.reward(day, condition_id, float(amount))
-        except Exception as error:
-            log.debug("reward lookup failed: %s", error)
+            if back and paid and day not in self._rewards_logged:
+                self._rewards_logged.add(day)
+                log.info(
+                    "rewards paid for %s: $%.2f across %d market(s)",
+                    day,
+                    float(sum(paid.values())),
+                    len(paid),
+                )
+        self.journal.commit()
+
+    async def _wait_out_halt(self) -> bool:
+        """After the daily loss limit, quote nothing until the next UTC day, then resume.
+
+        False if a STOP file asked the bot to shut down meanwhile. Orders were cancelled at
+        the halt; shares held stay held (selling them in a hurry cost more than holding).
+        """
+        day = self.now().astimezone(UTC).date()
+        log.warning("no quoting until 00:00 UTC (resume_next_day = true)")
+        while self.now().astimezone(UTC).date() == day:
+            if self.risk.stop_requested():
+                log.info("STOP file found, shutting down")
+                return False
+            await self.record_rewards()
+            await asyncio.sleep(HALT_POLL_SECONDS)
+        self.halted = False
+        self.risk.halted_reason = None
+        self.journal.event("resume", None, "new UTC day after the daily loss limit")
+        log.info("new UTC day: quoting again after yesterday's daily loss limit")
+        return True
 
     async def heartbeat_loop(self) -> None:
         while not self.stopping:
@@ -886,7 +979,10 @@ class Bot:
             tasks.append(asyncio.create_task(self.guard_loop()))
         steps = 0
         try:
-            while not self.halted:
+            while True:
+                if self.halted:
+                    if not (self.s.risk.resume_next_day and await self._wait_out_halt()):
+                        break
                 if self.risk.stop_requested():
                     log.info("STOP file found, shutting down")
                     break

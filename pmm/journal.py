@@ -33,6 +33,12 @@ CREATE TABLE IF NOT EXISTS rewards (
 CREATE TABLE IF NOT EXISTS events (ts REAL, kind TEXT, condition_id TEXT, detail TEXT);
 CREATE TABLE IF NOT EXISTS stuck (kind TEXT, key TEXT, until REAL, PRIMARY KEY (kind, key));
 CREATE TABLE IF NOT EXISTS strikes (kind TEXT, key TEXT, count INTEGER, last REAL, PRIMARY KEY (kind, key));
+-- live: does each resting order score (and where it sat in the band, 0 = mid, 1 = band edge)?
+CREATE TABLE IF NOT EXISTS scoring (
+    ts REAL, condition_id TEXT, side TEXT, price REAL, band_position REAL, scoring INTEGER
+);
+-- live: Polymarket's own reward percentage for our orders next to the bot's estimated share
+CREATE TABLE IF NOT EXISTS shares (ts REAL, condition_id TEXT, polymarket REAL, estimate REAL);
 """
 
 
@@ -88,6 +94,23 @@ class Journal:
 
     def reward(self, date: str, condition_id: str, earnings: float) -> None:
         self.db.execute("INSERT OR REPLACE INTO rewards VALUES (?, ?, ?)", (date, condition_id, earnings))
+
+    def scoring_check(
+        self,
+        ts: float,
+        condition_id: str,
+        side: str,
+        price: float,
+        band_position: float | None,
+        scoring: bool,
+    ) -> None:
+        self.db.execute(
+            "INSERT INTO scoring VALUES (?, ?, ?, ?, ?, ?)",
+            (ts, condition_id, side, price, band_position, int(scoring)),
+        )
+
+    def share(self, ts: float, condition_id: str, polymarket: float, estimate: float | None) -> None:
+        self.db.execute("INSERT INTO shares VALUES (?, ?, ?, ?)", (ts, condition_id, polymarket, estimate))
 
     def event(self, kind: str, condition_id: str | None = None, detail: str = "") -> None:
         self.db.execute("INSERT INTO events VALUES (?, ?, ?, ?)", (time.time(), kind, condition_id, detail))

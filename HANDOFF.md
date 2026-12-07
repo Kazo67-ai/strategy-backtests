@@ -1,4 +1,4 @@
-# HANDOFF: Polymarket market maker, state as of 2026-11-09 20:30 UTC
+# HANDOFF: Polymarket market maker, state as of 2026-12-07
 
 Read this first. It supersedes `research/BRIEFING.md`. §0 is the status at a glance, §4 is how the bot works today,
 §6 is the full chronological log of every paper test, §7 is what to do next. Details live in the files linked below.
@@ -25,12 +25,15 @@ Read this first. It supersedes `research/BRIEFING.md`. §0 is the status at a gl
   - Formula and books say there is a lot of money; real makers get little. Something in Polymarket's actual scoring
     is not in the published rules or in our reading of the book. Prime suspect: the undocumented
     "size-cutoff-adjusted midpoint", which could put our near-edge quotes outside the band so they score zero.
-- **The only exact test is a live run** on the user's own machine (§7 step 2). The live bot already logs whether each
-  order scores (`check_scoring`, every 5 min) and the real daily payout per market (`record_rewards`), and
-  `pmm report` shows paid vs estimated per market.
+- **The only exact test is a live run** on the user's own machine (§7 step 2). Since 2026-12-07 the live bot asks
+  Polymarket every 5 minutes for **its own reward percentage for our orders** (`get_reward_percentages`) and whether
+  each order scores (with its position in the band), and every hour for the payout per market; `pmm report` shows
+  Polymarket's share next to our estimate, the scoring rate by band position, and the payouts per day. The question
+  should be answered within the first hour of a live run, not after days of payouts.
 - **Nothing is running.** The minute sampler was stopped at 20:17 UTC on 2026-11-09 at the user's request; its data
   is in `research/data/minute.sqlite` (gitignored, local to the container) and the results are in §6 and §5.
-- **PR #2** (75 commits, everything since PR #1) is open, mergeable and green; the user is merging it on 2026-11-09.
+- **PR #2** (everything since PR #1) was merged into `main`. The 2026-12-07 pre-live changes (below, §4 and §7) are on
+  branch `claude/serene-goldberg-h7f9yz`, restarted from `main` after the merge.
 
 ## 1. The user and the goal
 
@@ -137,14 +140,18 @@ Every 10 minutes (`snipe_reselect_minutes`; `reselect_minutes` = 60 without snip
 - **Daily loss limit** (`max_daily_loss_usd`, $5 in `config.small.toml`): judged on the median of 6 readings; held
   shares are valued at the touch midpoint while the book is ≤ 10¢ wide, else the last tight midpoint clamped into
   the others' bid/ask (`bot._mark`; never the book's `last_trade_price`, which is market-wide). A halt cancels all
-  orders and **exits the process**; restart after 00:00 UTC.
+  orders and waits for 00:00 UTC, then quotes again (`resume_next_day`).
 - Optional `quiet_hours_utc` and scheduled `blackouts`; `burn_after_fill_hours` (leave a market after a fill) is off.
 - Fills reported late (trade feeds lag up to 5 min) are journaled at their trade time; a late fill in a market
   already left puts it back on the exit list.
 - **Live only**: `live = true` in the config *and* `run --live`; geoblock and closed-only checks; cancel-all at start
   and exit (this cancels manual orders on the same account too); heartbeat dead-man switch (~10 s); positions left
   from a previous run are adopted and sold; `check_scoring` asks Polymarket every 5 min whether each order scores;
-  `record_rewards` stores each day's real payout per market.
+  `record_rewards` asks hourly for the payout per market of the last three UTC days (today: accrued so far);
+  `check_scoring` (every 5 min) journals every order's scoring status and position in the band (table `scoring`)
+  and Polymarket's own reward percentage next to our estimated share (table `shares`).
+- **After the daily loss limit** the bot cancels everything, quotes nothing until 00:00 UTC, then resumes
+  (`resume_next_day`, default true; false = exit as before).
 - CLI: `check`, `scan`, `costs`, `run [--live]`, `report [--paper]`, `sim`, `setup-approvals`, `cancel-all`, `merge`,
   `latency [--throwaway]`.
 
@@ -1149,6 +1156,22 @@ The same five configs as the night test, in `data/6h2/<name>/`, with the side sc
     `check_scoring` and daily payouts can settle it (§7 step 2). The full report text is reproducible with
     `python research/minute_report.py`.
 
+### Pre-live review, 2026-12-07 (user request: "check the code for improvements before a live run")
+
+Three changes, all about whether a live run answers the open question (170 tests pass):
+1. **Polymarket's own share, live** (`LiveExchange.reward_percentages` → `get_reward_percentages`): every 5 minutes,
+   per quoted market, Polymarket's reward percentage for our orders is journaled next to our estimated share and
+   logged (`reward share in <market>: Polymarket says X, our estimate Y%`). The unit of Polymarket's number is not
+   documented (percent or fraction): read it next to our estimate in the first log lines.
+2. **Scoring detail**: every scoring check journals each order with side, price and position in the band
+   (0 = mid, 1 = band edge) and logs the markets with non-scoring orders by name. `pmm report` shows the scoring
+   rate by band position (0–0.5, 0.5–0.75, 0.75–0.9, 0.9+), so it shows directly whether edge quotes (0.85) count.
+3. **Payouts asked for hourly** for the last three UTC days (today: accrued so far, overwritten as it grows), instead
+   of once right after midnight, which could come back empty before Polymarket pays and lose the day. Each new
+   day's payout is logged (`rewards paid for <day>: $X across N market(s)`).
+4. **Halts no longer end an unattended run**: after the daily loss limit the bot waits for 00:00 UTC and resumes
+   (`resume_next_day = true`; set false to exit as before).
+
 ## 7. Next steps (in order)
 
 1. **User, on their own computer, no money needed:**
@@ -1159,12 +1182,17 @@ The same five configs as the night test, in `data/6h2/<name>/`, with the side sc
    - `setup-approvals`, set `live = true`, `python -m pmm --config config.toml run --live`;
    - use an account with no other open orders (cancel-all at start); watch the first 30 min for `order rejected` /
      `order not accepted` / `not_scoring` lines;
-   - after each 00:00 UTC: `python -m pmm --config config.toml report` → paid vs estimated per market;
+   - **in the first hour**, read the log lines `reward share in …: Polymarket says X, our estimate Y%` and
+     `order(s) NOT scoring rewards in …`, or `python -m pmm --config config.toml report` (sections "live: orders
+     scoring … | Polymarket's share … vs our estimate …" and "Do our orders score?" by band position). If
+     Polymarket's share is near our estimate, the paper numbers hold; if it is far lower or edge orders don't score,
+     that is the answer to the open question;
+   - after each 00:00 UTC: the report's "Rewards Polymarket paid" per day, and paid vs estimated per market;
    - suggested variant to build first (not built yet): a `config.calibrate.toml` that quotes only near the band edge
      (`band_fraction` and `band_choices` ≈ 0.85) so it almost never fills; the payout ratio then calibrates every
      estimate at near-zero trading risk;
-   - then scale the estimator by the measured factor (or use `get_reward_percentages` live) so markets are picked
-     on real numbers.
+   - then scale the estimator by the measured factor (or rank on Polymarket's live percentage, now journaled) so
+     markets are picked on real numbers.
 3. **Minute sampler: stopped early (5.4 h, evening only).** Results in §6. If a full day is wanted (it should
    include a night, the best period), rerun `python research/minute_sampler.py --hours 24` (it appends to
    `research/data/minute.sqlite`) and then `python research/minute_report.py`. It doesn't need money and can't
@@ -1179,7 +1207,6 @@ The same five configs as the night test, in `data/6h2/<name>/`, with the side sc
    - `LiveExchange` has no automated tests; its 18 SDK calls and response fields were checked against
      polymarket-client 0.14 by introspection (2026-11-08);
    - `drain_fills` reads only the first page of account trades;
-   - a halt exits the process instead of sleeping until 00:00 UTC;
    - paper accounts don't survive restarts;
    - O13 new-pool adverse selection unmeasured; date-ladder consistency guard and token-aware budget fitting not
      built (§7b).
@@ -1192,8 +1219,8 @@ The same five configs as the night test, in `data/6h2/<name>/`, with the side sc
 3. **Total cap for uncontested markets**: not built (`config.small.toml` quotes one market, so moot for now).
 4. **Consistency checks against related markets** (bucket families, date ladders): not built; sketch in
    research/MAKER_PLAYBOOK.md.
-5. **Verify the share live**: `check_scoring` logs `not_scoring` every 5 min and `record_rewards` journals payouts;
-   `get_reward_percentages` is not wired in yet.
+5. **Verify the share live**: built 2026-12-07. `check_scoring` journals each order's scoring status and band
+   position and Polymarket's `get_reward_percentages` next to our estimate; `record_rewards` asks hourly for payouts.
 
 Also built since the original list: one market per event, stuck-market exclusion with repeats, no-price rule,
 volatility confirmation (W2), pause exits, late-fill revival, keyword exclusions, robust equity marks, realized-pay
